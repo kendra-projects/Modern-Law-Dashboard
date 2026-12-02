@@ -25,6 +25,7 @@ import { growState, nameDiffers } from "@/lib/grow-note"
 import { clientSetByStaff } from "@/lib/intake-steps"
 import { ADVOCATE_CLIO_NAMES } from "@/lib/intake"
 import { clearFailure, logStep } from "@/lib/intake-step-log"
+import { clioWaitUntilFree } from "@/lib/clio"
 import { consultChannel } from "@/lib/slack-channels"
 import { INITIAL_CONSULTS_CHANNEL, messageText, postToChannel, slackConfigured, slackUserIds } from "@/lib/slack"
 import { syncSlackPosts } from "@/lib/slack-sync"
@@ -681,7 +682,7 @@ export async function runAutoIntakeForOpenLeads(limit = 2) {
  * (50 a minute) first: run beside it, every retry hit the limit again.
  * Returns how many it tried.
  */
-export async function retryMatterFills(limit = 2) {
+export async function retryMatterFills(limit = 2, deadline = Date.now() + 40_000) {
   const admin = createAdminClient()
   if (autoIntakeMode() !== "on" || !admin) return 0
   const { data: rows } = await admin
@@ -706,6 +707,9 @@ export async function retryMatterFills(limit = 2) {
       await clearFailure(admin, s.lead.id, "clio_matter_fill")
       continue
     }
+    // A fill is about six Clio calls: wait out Clio's pause first, while the
+    // sync's time allows, else leave the rest for the next sync.
+    if (deadline - Date.now() < 12_000 || !(await clioWaitUntilFree(deadline - Date.now() - 12_000))) break
     if (!(await takeLock(admin, s.lead.id))) continue
     tried++
     const ahead = Boolean(s.lead.consult_datetime) && new Date(s.lead.consult_datetime!).getTime() > Date.now()

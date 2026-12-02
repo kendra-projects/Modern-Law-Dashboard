@@ -38,6 +38,7 @@ async function allowed(request: NextRequest) {
 }
 
 async function run(request: NextRequest) {
+  const started = Date.now()
   if (!(await allowed(request))) return NextResponse.json({ ok: false, message: "Unauthorized." }, { status: 401 })
 
   const leadId = request.nextUrl.searchParams.get("lead")
@@ -57,7 +58,7 @@ async function run(request: NextRequest) {
         markLexiBooked().catch(() => 0),
       ])
       // Matter fills Clio refused, last and on their own (see retryMatterFills).
-      const fills = await retryMatterFills().catch(() => 0)
+      const fills = await retryMatterFills(2, started + (maxDuration - 8) * 1000).catch(() => 0)
       const changed = clio.changed + slack.changed + grow.changed + auto.ran + conflict.ran + conflict.cleared + lexi + fills
       // A matter linked or a check cleared can make a lead ready for the bot.
       if (clio.changed || auto.ran || conflict.cleared) await wakeBotIfWork().catch(() => false)

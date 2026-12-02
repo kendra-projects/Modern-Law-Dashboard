@@ -134,6 +134,18 @@ const BUSY_WAIT_DEFAULT = 5_000
 let busyUntil = 0
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/**
+ * Wait until Clio's last "wait N seconds" has passed, at most maxMs. True when
+ * calls can go now (lib/auto-intake.ts's matter fill retries, after a sync).
+ */
+export async function clioWaitUntilFree(maxMs: number): Promise<boolean> {
+  const wait = busyUntil - Date.now()
+  if (wait <= 0) return true
+  if (wait > maxMs) return false
+  await sleep(wait + 500)
+  return true
+}
+
 /** GET/POST/PATCH against the Clio Manage API (paths like "/api/v4/matters"). */
 export async function clioFetch<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
   const token = await getAccessToken()
