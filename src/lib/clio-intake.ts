@@ -603,7 +603,13 @@ type MatterNow = {
  * the convert made Open is set to Pending; one that existed before the booking
  * (a current client's case) is never touched.
  */
-export async function fillConvertedMatter(lead: IntakeLead, matterId: string, clientContactId: string | null) {
+export async function fillConvertedMatter(
+  lead: IntakeLead,
+  matterId: string,
+  clientContactId: string | null,
+  /** False once the consult is over: by then Open may mean the client hired the firm. */
+  opts: { setPending?: boolean } = {}
+) {
   const fields = "id,status,created_at,practice_area{id},originating_attorney{id},custom_field_values{id,value,custom_field},relationships{id,description,contact}"
   const { data: m } = await clioFetch<{ data: MatterNow }>(`/api/v4/matters/${matterId}?fields=${encodeURIComponent(fields)}`)
   const changed: string[] = []
@@ -644,7 +650,7 @@ export async function fillConvertedMatter(lead: IntakeLead, matterId: string, cl
 
   // Made by the convert for this booking (not a case from before it): Pending, not Open.
   const madeForBooking = m.created_at ? new Date(m.created_at).getTime() >= new Date(lead.created_at).getTime() - 60 * 60 * 1000 : false
-  if (m.status === "Open" && madeForBooking) {
+  if (m.status === "Open" && madeForBooking && opts.setPending !== false) {
     patch.status = "Pending"
     changed.push("status Pending")
   }

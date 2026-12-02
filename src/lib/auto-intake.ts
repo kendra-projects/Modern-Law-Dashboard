@@ -100,6 +100,7 @@ const LOCK_TTL = 3 * 60 * 1000
 // one stuck lead doesn't spend every sync on the same error. Its button on the
 // lead page works any time.
 const RETRY_AFTER = 60 * 60 * 1000
+const DAY_MS = 24 * 60 * 60 * 1000
 // Clio's rate limit (50 a minute) clears within a minute: try again sooner.
 const RETRY_BUSY = 3 * 60 * 1000
 const busy = (error: string | null) => /failed \(429\)|rate limit/i.test(error ?? "")
@@ -667,7 +668,68 @@ export async function runAutoIntakeForOpenLeads(limit = 2) {
     if (r && (r.done.length || r.failed.length)) ran++
   }
   const calendar = await retryCalendarGuests(admin).catch(() => 0)
-  return { checked, ran, calendar }
+  const fills = await retryMatterFills(admin).catch(() => 0)
+  return { checked, ran, calendar, fills }
+}
+
+/**
+ * Matter fills that failed (mostly Clio's rate limit), tried again whatever
+ * the lead's state: once a lead is approved runAutoIntake no longer reaches
+ * it, and the open-leads sweep only gets to a few leads a run, so these sat
+ * for weeks with the matter Open and its fields blank (Durfee, 2 Dec 2026).
+ * After the consult the fields are still filled but the status is left alone.
+ * Returns how many it tried.
+ */
+async function retryMatterFills(admin: Admin, limit = 3) {
+  const { data: rows } = await admin
+    .from("intake_steps")
+    .select("lead_id, error, updated_at, detail")
+    .eq("step_key", "clio_matter_fill")
+    .eq("state", "failed")
+    .gte("updated_at", new Date(Date.now() - 45 * DAY_MS).toISOString())
+    .order("updated_at", { ascending: true })
+    .limit(50)
+  const due = (rows ?? []).filter(
+    (r) => Date.now() - new Date(r.updated_at).getTime() >= (busy(r.error) ? RETRY_BUSY : RETRY_AFTER)
+  )
+  let tried = 0
+  for (const r of due) {
+    if (tried >= limit) break
+    const s = await load(admin, r.lead_id)
+    const matterId = s?.lead.clio_matter_id ?? null
+    if (!s || !matterId || s.lead.source !== "acuity" || ["canceled", "stopped"].includes(s.lead.status)) continue
+    if (!fillDue({ ...s, steps: s.steps.filter((x) => x.step_key !== "clio_matter_fill") }, matterId)) {
+      // Filled since (by a later run or by hand): nothing left to retry.
+      await clearFailure(admin, s.lead.id, "clio_matter_fill")
+      continue
+    }
+    if (!(await takeLock(admin, s.lead.id))) continue
+    tried++
+    const ahead = Boolean(s.lead.consult_datetime) && new Date(s.lead.consult_datetime!).getTime() > Date.now()
+    try {
+      const f = await fillConvertedMatter(s.lead, matterId, s.lead.clio_client_contact_id ?? null, { setPending: ahead })
+      if (f.opContactId && !s.lead.clio_op_contact_id)
+        await admin.from("intake_leads").update({ clio_op_contact_id: String(f.opContactId) }).eq("id", s.lead.id)
+      await logStep(admin, {
+        lead_id: s.lead.id,
+        step_key: "clio_matter_filled",
+        state: "done",
+        detail: { matter_id: matterId, changed: f.changed, notes: f.notes, by: BY, action: "retried" },
+      })
+      await clearFailure(admin, s.lead.id, "clio_matter_fill")
+    } catch (e) {
+      await logStep(admin, {
+        lead_id: s.lead.id,
+        step_key: "clio_matter_fill",
+        state: "failed",
+        detail: { matter_id: matterId, by: BY },
+        error: e instanceof Error ? e.message : "Clio didn't take the matter details.",
+      })
+    } finally {
+      await admin.from("intake_steps").delete().eq("lead_id", s.lead.id).eq("step_key", LOCK)
+    }
+  }
+  return tried
 }
 
 /**
