@@ -433,7 +433,7 @@ export default async function IntakeDetailPage({
       ok: Boolean(slackStep),
       summary: slackStep ? whoWhen("slack_posted") : "Not posted",
       description: `Tells the attorney about the consult in Slack's ${slackChannel.name}, in the format the team uses there.${autoLine}`,
-      body: <SlackStep leadId={lead.id} draft={post.text} missing={post.missing} posted={Boolean(slackStep)} link={slackLink} blocker={needsClear} channel={slackChannel.name} />,
+      body: <SlackStep leadId={lead.id} draft={post.text} missing={post.missing} posted={Boolean(slackStep)} link={slackLink} blocker={needsClear} channel={slackChannel.name} repostChannel={consultChannel(appt?.type, consultAt).name} />,
     },
     {
       key: "tasks",

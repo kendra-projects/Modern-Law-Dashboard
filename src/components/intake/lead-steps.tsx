@@ -634,6 +634,7 @@ export function SlackStep({
   link,
   blocker,
   channel,
+  repostChannel,
 }: {
   leadId: string
   draft: string | null
@@ -642,18 +643,29 @@ export function SlackStep({
   /** The post in Slack, once there is one. */
   link: string | null
   blocker: string | null
-  /** "#initialconsultations", or "#clientadvocates" for a discovery session. */
+  /** Where it was posted, or will be: #initialconsultations, #samedayconsults or #clientadvocates. */
   channel: string
+  /** Where a post made now would go (a consult that is today goes to #samedayconsults). */
+  repostChannel?: string
 }) {
   const { pending, run, note } = useAction()
   const [text, setText] = React.useState(draft ?? "")
-  if (posted)
+  const [again, setAgain] = React.useState(false)
+  const target = posted ? repostChannel ?? channel : channel
+  if (posted && !again)
     return (
       <div className="space-y-3">
         <Hint>Posted in {channel}.</Hint>
         <Row>
           <OpenLink href={link} label="Open in Slack" />
+          {draft && (
+            <Button size="sm" variant="ghost" className="h-8 text-xs" onClick={() => setAgain(true)}>
+              Post again
+            </Button>
+          )}
         </Row>
+        <Hint>Post again if the post was deleted or went to the wrong channel. It goes to {target}; delete the old one in Slack yourself.</Hint>
+        {note}
       </div>
     )
   if (!draft) return <Hint>Needs: {missing.join(", ")}.</Hint>
@@ -673,14 +685,25 @@ export function SlackStep({
           className="h-8 gap-1.5 text-xs"
           disabled={pending || Boolean(blocker) || !text.trim()}
           onClick={() => {
-            if (window.confirm(`Post this in ${channel}?`)) run(() => postConsultToSlack(leadId, text))
+            if (window.confirm(`Post this in ${target}?`))
+              run(async () => {
+                const r = await postConsultToSlack(leadId, text, again)
+                if (r.ok) setAgain(false)
+                return r
+              })
           }}
         >
-          <Send className="h-3.5 w-3.5" /> {pending ? "Posting…" : `Post to ${channel}`}
+          <Send className="h-3.5 w-3.5" /> {pending ? "Posting…" : `Post to ${target}`}
         </Button>
-        <Button size="sm" variant="ghost" className="h-8 text-xs" disabled={pending} onClick={() => run(() => markClientMessage(leadId, "slack"))}>
-          Already posted
-        </Button>
+        {again ? (
+          <Button size="sm" variant="ghost" className="h-8 text-xs" disabled={pending} onClick={() => setAgain(false)}>
+            Cancel
+          </Button>
+        ) : (
+          <Button size="sm" variant="ghost" className="h-8 text-xs" disabled={pending} onClick={() => run(() => markClientMessage(leadId, "slack"))}>
+            Already posted
+          </Button>
+        )}
       </Row>
       {note}
     </div>

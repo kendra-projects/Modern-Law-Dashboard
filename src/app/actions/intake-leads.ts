@@ -519,7 +519,8 @@ export async function markClientMessage(leadId: string, kind: "text" | "portal" 
  * check and edit the drafted text first (the post is the human sign-off);
  * the attorney's and advocate's @names become real mentions here.
  */
-export async function postConsultToSlack(leadId: string, text: string): Promise<ActionResult> {
+/** Post the consult in Slack. `again` posts even when a post is logged (the old one was deleted or went to the wrong channel). */
+export async function postConsultToSlack(leadId: string, text: string, again = false): Promise<ActionResult> {
   const { supabase, user } = await requireUser()
   if (!user) return { ok: false, message: "Not authenticated." }
   if (!canSeeIntake(await getRole())) return { ok: false, message: "Not allowed." }
@@ -540,7 +541,7 @@ export async function postConsultToSlack(leadId: string, text: string): Promise<
     .eq("step_key", "slack_posted")
     .eq("state", "done")
     .limit(1)
-  if (already?.length) return { ok: true, message: "Already posted." }
+  if (already?.length && !again) return { ok: true, message: "Already posted." }
 
   const by = user.email ?? user.id
   try {
@@ -563,7 +564,7 @@ export async function postConsultToSlack(leadId: string, text: string): Promise<
       lead_id: leadId,
       step_key: "slack_posted",
       state: "done",
-      detail: { by, action: "sent", ts: posted.ts, link: posted.link, channel: channel.id },
+      detail: { by, action: again ? "reposted" : "sent", ts: posted.ts, link: posted.link, channel: channel.id },
     })
     await clearFailure(supabase, leadId, "slack_post")
     revalidatePath(`/intake/${leadId}`)
