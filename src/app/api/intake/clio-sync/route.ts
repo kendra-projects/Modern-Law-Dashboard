@@ -4,7 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin"
 import { syncLeadFromClio, syncOpenLeadsFromClio } from "@/lib/clio-sync"
 import { syncOpenLeadsFromSlack, syncSlackPosts } from "@/lib/slack-sync"
 import { syncGrowForLead, syncOpenLeadsFromGrow } from "@/lib/grow-sync"
-import { runAutoIntake, runAutoIntakeForOpenLeads } from "@/lib/auto-intake"
+import { retryMatterFills, runAutoIntake, runAutoIntakeForOpenLeads } from "@/lib/auto-intake"
 import { runConflictSearch, runConflictSearchForOpenLeads } from "@/lib/conflict-search"
 import { markLexiBooked } from "@/lib/lexi-followups"
 import { onSafetyHold } from "@/lib/safety-hold"
@@ -56,7 +56,9 @@ async function run(request: NextRequest) {
         runConflictSearchForOpenLeads().catch(() => ({ checked: 0, ran: 0, cleared: 0 })),
         markLexiBooked().catch(() => 0),
       ])
-      const changed = clio.changed + slack.changed + grow.changed + auto.ran + conflict.ran + conflict.cleared + lexi
+      // Matter fills Clio refused, last and on their own (see retryMatterFills).
+      const fills = await retryMatterFills().catch(() => 0)
+      const changed = clio.changed + slack.changed + grow.changed + auto.ran + conflict.ran + conflict.cleared + lexi + fills
       // A matter linked or a check cleared can make a lead ready for the bot.
       if (clio.changed || auto.ran || conflict.cleared) await wakeBotIfWork().catch(() => false)
       return NextResponse.json({

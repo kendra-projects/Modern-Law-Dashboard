@@ -668,8 +668,7 @@ export async function runAutoIntakeForOpenLeads(limit = 2) {
     if (r && (r.done.length || r.failed.length)) ran++
   }
   const calendar = await retryCalendarGuests(admin).catch(() => 0)
-  const fills = await retryMatterFills(admin).catch(() => 0)
-  return { checked, ran, calendar, fills }
+  return { checked, ran, calendar }
 }
 
 /**
@@ -678,9 +677,13 @@ export async function runAutoIntakeForOpenLeads(limit = 2) {
  * it, and the open-leads sweep only gets to a few leads a run, so these sat
  * for weeks with the matter Open and its fields blank (Durfee, 2 Dec 2026).
  * After the consult the fields are still filled but the status is left alone.
+ * Run on its own after the rest of a sync, which spends Clio's rate limit
+ * (50 a minute) first: run beside it, every retry hit the limit again.
  * Returns how many it tried.
  */
-async function retryMatterFills(admin: Admin, limit = 3) {
+export async function retryMatterFills(limit = 2) {
+  const admin = createAdminClient()
+  if (autoIntakeMode() !== "on" || !admin) return 0
   const { data: rows } = await admin
     .from("intake_steps")
     .select("lead_id, error, updated_at, detail")
