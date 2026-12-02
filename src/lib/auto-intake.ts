@@ -516,7 +516,7 @@ async function work(admin: Admin, s: State, mode: "log" | "on"): Promise<AutoInt
         .limit(1)
         .maybeSingle()
       const a = appt as { datetime: string | null; end_time: string | null; location: string | null; type: string | null; paid: string | null; notes: string | null } | null
-      const channel = consultChannel(a?.type)
+      const channel = consultChannel(a?.type, lead.consult_datetime ?? a?.datetime ?? null)
       const { location } = await consultLocation(admin, lead, a?.location ?? null)
       const post = consultPost({
         lead,

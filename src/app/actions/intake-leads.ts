@@ -527,7 +527,7 @@ export async function postConsultToSlack(leadId: string, text: string): Promise<
 
   const { data: lead } = await supabase
     .from("intake_leads")
-    .select("conflict_status, consulting_attorney, assigned_advocate")
+    .select("conflict_status, consulting_attorney, assigned_advocate, consult_datetime")
     .eq("id", leadId)
     .maybeSingle()
   if (!lead) return { ok: false, message: "Lead not found." }
@@ -551,13 +551,13 @@ export async function postConsultToSlack(leadId: string, text: string): Promise<
 
     const { data: appt } = await supabase
       .from("appointments")
-      .select("type")
+      .select("type, datetime")
       .eq("lead_id", leadId)
       .eq("canceled", false)
       .order("datetime", { ascending: false })
       .limit(1)
       .maybeSingle()
-    const channel = consultChannel(appt?.type)
+    const channel = consultChannel(appt?.type, lead.consult_datetime ?? appt?.datetime ?? null)
     const posted = await postToChannel(channel.id, body)
     await logStep(supabase, {
       lead_id: leadId,

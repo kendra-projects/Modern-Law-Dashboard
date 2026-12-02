@@ -4,7 +4,7 @@ import { notFound } from "next/navigation"
 import { ArrowLeft, CalendarClock, Video, Phone, MapPin, Scale, Briefcase, Mail, Smartphone } from "lucide-react"
 import { createClient } from "@/lib/supabase/server"
 import { ClioStep, ClioStepSkeleton } from "@/components/intake/clio-card"
-import { CLIENT_ADVOCATES_CHANNEL, channelName, consultChannel } from "@/lib/slack-channels"
+import { CLIENT_ADVOCATES_CHANNEL, SAME_DAY_CONSULTS_CHANNEL, channelName, consultChannel } from "@/lib/slack-channels"
 import { GrowStep, LexiStep, ConflictStep, AdvocateStep, PortalStep, TextStep, SlackStep, TasksStep, SignoffStep, RefreshAcuity } from "@/components/intake/lead-steps"
 import { LeadView, BookingDetails, type LeadFact } from "@/components/intake/lead-view"
 import type { StepState, WorkspaceStep } from "@/components/intake/lead-workspace"
@@ -127,9 +127,10 @@ export default async function IntakeDetailPage({
   })
   const slackStep = lastDone("slack_posted")
   const slackLink = (slackStep?.detail as { link?: string } | null)?.link ?? null
-  // Where the post went, else where it will go: a discovery session's goes to #clientadvocates.
+  // Where the post went, else where it will go: a discovery session's goes to
+  // #clientadvocates, a consult that is today to #samedayconsults.
   const postedIn = (slackStep?.detail as { channel?: string } | null)?.channel
-  const slackChannel = postedIn ? { id: postedIn, name: channelName(postedIn) } : consultChannel(appt?.type)
+  const slackChannel = postedIn ? { id: postedIn, name: channelName(postedIn) } : consultChannel(appt?.type, consultAt)
   const plan = consultAt ? followUpPlan(consultAt) : []
   const matterName = (lastDone("clio_matter")?.detail as { display?: string } | null)?.display
 
@@ -423,7 +424,12 @@ export default async function IntakeDetailPage({
     },
     {
       key: "slack",
-      title: slackChannel.id === CLIENT_ADVOCATES_CHANNEL ? "Client Advocates post" : "Initial Consultations post",
+      title:
+        slackChannel.id === CLIENT_ADVOCATES_CHANNEL
+          ? "Client Advocates post"
+          : slackChannel.id === SAME_DAY_CONSULTS_CHANNEL
+            ? "Same-day consults post"
+            : "Initial Consultations post",
       ok: Boolean(slackStep),
       summary: slackStep ? whoWhen("slack_posted") : "Not posted",
       description: `Tells the attorney about the consult in Slack's ${slackChannel.name}, in the format the team uses there.${autoLine}`,
