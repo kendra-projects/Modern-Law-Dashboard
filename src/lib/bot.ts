@@ -380,6 +380,12 @@ function growSource(referral: string | null) {
 async function growTask(admin: Admin, lead: IntakeLead, rows: Steps): Promise<Extract<BotTask, { kind: "grow" }> | null> {
   const grow = growState(rows)
   const matterId = grow.noted?.matterId ?? null
+  // The Grow matter on file was deleted or merged in Grow since (Lamas, 3 Dec
+  // 2026: staff moved a returning client's booking onto her older matter):
+  // retrying only fails every run, so it waits for staff to note the right one.
+  const gone = (x: (typeof rows)[number]) =>
+    x.step_key === "bot_grow" && x.state === "failed" && String((x as { error?: string | null }).error ?? "").includes(`/matters/${matterId} answered 404`)
+  if (matterId && rows.some(gone)) return null
   // Several Grow matters could be the client's: staff pick one on the lead page first.
   if (!matterId && rows.some((s) => s.step_key === "grow_match" && s.state === "awaiting_human")) return null
   // The booking is already on a Clio matter (a returning client's, or one staff
