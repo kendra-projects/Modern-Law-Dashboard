@@ -678,8 +678,9 @@ export async function runAutoIntakeForOpenLeads(limit = 2) {
  * it, and the open-leads sweep only gets to a few leads a run, so these sat
  * for weeks with the matter Open and its fields blank (Durfee, 2 Dec 2026).
  * After the consult the fields are still filled but the status is left alone.
- * Run on its own after the rest of a sync, which spends Clio's rate limit
- * (50 a minute) first: run beside it, every retry hit the limit again.
+ * Run on its own (api/intake/bot/fills, called by the bot's workflow): next
+ * to the open-leads sync, which spends Clio's rate limit (50 a minute) first,
+ * every retry hit the limit again.
  * Returns how many it tried.
  */
 export async function retryMatterFills(limit = 2, deadline = Date.now() + 40_000) {

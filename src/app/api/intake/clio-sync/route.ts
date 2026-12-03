@@ -4,7 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin"
 import { syncLeadFromClio, syncOpenLeadsFromClio } from "@/lib/clio-sync"
 import { syncOpenLeadsFromSlack, syncSlackPosts } from "@/lib/slack-sync"
 import { syncGrowForLead, syncOpenLeadsFromGrow } from "@/lib/grow-sync"
-import { retryMatterFills, runAutoIntake, runAutoIntakeForOpenLeads } from "@/lib/auto-intake"
+import { runAutoIntake, runAutoIntakeForOpenLeads } from "@/lib/auto-intake"
 import { runConflictSearch, runConflictSearchForOpenLeads } from "@/lib/conflict-search"
 import { markLexiBooked } from "@/lib/lexi-followups"
 import { onSafetyHold } from "@/lib/safety-hold"
@@ -38,7 +38,6 @@ async function allowed(request: NextRequest) {
 }
 
 async function run(request: NextRequest) {
-  const started = Date.now()
   if (!(await allowed(request))) return NextResponse.json({ ok: false, message: "Unauthorized." }, { status: 401 })
 
   const leadId = request.nextUrl.searchParams.get("lead")
@@ -57,9 +56,8 @@ async function run(request: NextRequest) {
         runConflictSearchForOpenLeads().catch(() => ({ checked: 0, ran: 0, cleared: 0 })),
         markLexiBooked().catch(() => 0),
       ])
-      // Matter fills Clio refused, last and on their own (see retryMatterFills).
-      const fills = await retryMatterFills(2, started + (maxDuration - 8) * 1000).catch(() => 0)
-      const changed = clio.changed + slack.changed + grow.changed + auto.ran + conflict.ran + conflict.cleared + lexi + fills
+      // Matter fills Clio refused are retried on their own (api/intake/bot/fills).
+      const changed = clio.changed + slack.changed + grow.changed + auto.ran + conflict.ran + conflict.cleared + lexi
       // A matter linked or a check cleared can make a lead ready for the bot.
       if (clio.changed || auto.ran || conflict.cleared) await wakeBotIfWork().catch(() => false)
       return NextResponse.json({
