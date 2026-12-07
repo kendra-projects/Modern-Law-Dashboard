@@ -142,12 +142,16 @@ export async function syncOpenLeadsFromClio() {
     admin
       .from("intake_leads")
       .select("id, client_first, client_last, email, phone, status, created_at, clio_client_contact_id, clio_matter_id, clio_portal_id")
-      .not("status", "in", "(canceled,stopped,failed)")
+      // Only leads still being worked: signed-off leads and past consults were
+      // read again on every sync (the same old leads never get a portal id),
+      // which spent Clio's 50 a minute and starved the bot (7 Dec 2026).
+      .not("status", "in", "(canceled,stopped,failed,done)")
       .gte("created_at", new Date(Date.now() - 30 * DAY).toISOString())
+      .gte("consult_datetime", new Date(Date.now() - DAY).toISOString())
       .order("created_at", { ascending: false })
   const [{ data: noMatter }, { data: noPortal }] = await Promise.all([
     open().is("clio_matter_id", null).limit(6),
-    open().not("clio_matter_id", "is", null).is("clio_portal_id", null).limit(10),
+    open().not("clio_matter_id", "is", null).is("clio_portal_id", null).limit(6),
   ])
   const leads = [...(noMatter ?? []), ...(noPortal ?? [])]
 
