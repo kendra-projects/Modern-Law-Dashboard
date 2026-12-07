@@ -7,7 +7,7 @@ import { botKinds, botModeFor, type BotKind, type BotMode } from "@/lib/bot-mode
 import { CLIO_APP, matterDescription, onePerson, practiceAreaName, splitName } from "@/lib/clio-intake"
 import { confirmationText, consultMethod, PORTAL_SUBJECT, portalInviteText } from "@/lib/client-messages"
 import { cannotAutoClear, conflictAutoOn, fresh, savedSearch } from "@/lib/conflict-search"
-import { contactWaitOver, safetyHold } from "@/lib/safety-hold"
+import { CONTACT_WAIT_MS, safetyHold } from "@/lib/safety-hold"
 import { checkReturningClient, growMayProceed, returningState } from "@/lib/returning-client"
 import { followUpPlan, growDue } from "@/lib/follow-ups"
 import { advocateSettled, growUserIds } from "@/lib/grow-advocate"
@@ -89,7 +89,9 @@ const LEXI_WINDOW = 3 * 24 * 60 * 60 * 1000
 /** How long after the consult the bot still converts a Grow matter whose check cleared late. */
 const GROW_LATE_WINDOW = 24 * 60 * 60 * 1000
 
-export type BotTask =
+/** A task a short wait still holds back carries not_before: the bot waits for it within the run. */
+export type BotTask = BotTaskBody & { not_before?: string }
+type BotTaskBody =
   | {
       kind: "lexi"
       lead_id: string
@@ -209,7 +211,18 @@ const GROW_STATUS = "Consult Scheduled"
 const GROW_EARLY_STATUSES = ["New Lead", "Book Consult"]
 const BILLING = "Billing Department"
 // A booking's Grow matter can take a few minutes to appear (LexiDesk, staff): wait before making one.
-const CREATE_AFTER = 15 * 60 * 1000
+// (15 minutes until 7 Dec 2026: the whole intake must beat a person's 9.)
+const CREATE_AFTER = 2 * 60 * 1000
+// A task held back only by one of the short waits (CREATE_AFTER, CONTACT_WAIT_MS)
+// ending within this long is listed with not_before, so the bot's run waits for
+// it instead of the next wake-up or the hourly run picking it up.
+const SOON_MS = 5 * 60 * 1000
+/** not_before for a wait that ends at `at`: null once it's over, undefined when it's not soon. */
+function waitUntil(at: number): string | null | undefined {
+  const left = at - Date.now()
+  if (left <= 0) return null
+  return left <= SOON_MS ? new Date(at).toISOString() : undefined
+}
 
 /** Staff or the bot already did it, or the bot is waiting on staff, or it failed within the hour. */
 function settled(steps: Steps, kind: "lexi" | "text") {
@@ -243,6 +256,10 @@ async function tasksFor(admin: Admin, leads: IntakeLead[]): Promise<BotTask[]> {
     const rows = ((steps ?? []) as Steps).filter((s) => s.lead_id === lead.id)
     const consult = lead.consult_datetime ? new Date(lead.consult_datetime).getTime() : null
     const client = fullName(lead)
+    // The safety wait before the first contact: over (null), ending soon (when), or not yet.
+    const contactAt = new Date(lead.created_at).getTime() + CONTACT_WAIT_MS
+    const contactWait = Number.isFinite(contactAt) ? waitUntil(contactAt) : undefined
+    const contactNb = contactWait ? { not_before: contactWait } : {}
     // Signed off: only the Grow checklist ticks are left to catch up on.
     const signedOff = lead.status === "done"
 
@@ -274,7 +291,7 @@ async function tasksFor(admin: Admin, leads: IntakeLead[]): Promise<BotTask[]> {
     if (
       !signedOff &&
       inRange(lead, "text") &&
-      contactWaitOver(lead.created_at) &&
+      contactWait !== undefined &&
       !settled(rows, "text") &&
       lead.conflict_status === "clear" &&
       // A real advocate signs it: Acuity's "Client" or "Other" is who booked,
@@ -309,6 +326,7 @@ async function tasksFor(admin: Admin, leads: IntakeLead[]): Promise<BotTask[]> {
           text: sms.text,
           booked_at: lead.created_at,
           dry: botModeFor("text") === "dry",
+          ...contactNb,
         })
       }
     }
@@ -338,7 +356,7 @@ async function tasksFor(admin: Admin, leads: IntakeLead[]): Promise<BotTask[]> {
     if (
       !signedOff &&
       inRange(lead, "portal") &&
-      contactWaitOver(lead.created_at) &&
+      contactWait !== undefined &&
       ahead &&
       lead.clio_matter_id &&
       lead.conflict_status === "clear" &&
@@ -352,7 +370,7 @@ async function tasksFor(admin: Admin, leads: IntakeLead[]): Promise<BotTask[]> {
         subject: PORTAL_SUBJECT,
         body: portalInviteText(lead.client_first),
       }
-      const task = { kind: "portal" as const, lead_id: lead.id, client, ...ask, sig: signature(ask), dry: botModeFor("portal") === "dry" }
+      const task = { kind: "portal" as const, lead_id: lead.id, client, ...ask, sig: signature(ask), dry: botModeFor("portal") === "dry", ...contactNb }
       if (!sigSettled(rows, "portal", task.sig, task.dry)) out.push(task)
     }
   }
@@ -392,7 +410,8 @@ async function growTask(admin: Admin, lead: IntakeLead, rows: Steps): Promise<Ex
   // made): that matter is the client's Grow matter too, so never make another
   // (Khalaj, 23 Nov 2026: one made per booking).
   if (!matterId && lead.clio_matter_id) return null
-  if (!matterId && Date.now() - new Date(lead.created_at).getTime() < CREATE_AFTER) return null
+  const createWait = matterId ? null : waitUntil(new Date(lead.created_at).getTime() + CREATE_AFTER)
+  if (createWait === undefined) return null
 
   // A returning client (lib/returning-client.ts): while staff decide whether
   // this is the same case as an open matter, or once they say it is, the bot
@@ -492,6 +511,7 @@ async function growTask(admin: Admin, lead: IntakeLead, rows: Steps): Promise<Ex
     ...ask,
     sig: signature(ask),
     dry: botModeFor("grow") === "dry",
+    ...(createWait ? { not_before: createWait } : {}),
   }
 }
 

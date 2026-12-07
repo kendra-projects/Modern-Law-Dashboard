@@ -476,7 +476,7 @@ async function work(admin: Admin, s: State, mode: "log" | "on"): Promise<AutoInt
     else if (!advocate) waiting.push(`Portal invite: ${noAdvocate}`)
     else if (nameIssue) waiting.push(`Portal invite: ${nameIssue}`)
     else if (backingOff(s, "clio_portal")) waiting.push("Portal invite: tries again an hour after the last error")
-    else if (!contactWaitOver(lead.created_at)) waiting.push("Portal invite: waits 10 minutes after the booking (time to put a safety hold on)")
+    else if (!contactWaitOver(lead.created_at)) waiting.push("Portal invite: waits 3 minutes after the booking (time to put a safety hold on)")
     else if (dry) done.push("send the portal invite")
     else if (await onSafetyHold(admin, lead.id)) waiting.push("Portal invite: safety hold is on")
     else if (returningState(s.steps) === "waiting") waiting.push("Portal invite: returning client, decide same case or new case first")

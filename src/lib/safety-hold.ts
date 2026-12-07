@@ -99,10 +99,11 @@ export const SAFETY_HOLD_MESSAGE = "Safety hold is on: this client must not be c
 
 /**
  * Nothing automated contacts a client (calendar invite, portal invite, text) in
- * the first 10 minutes after the booking arrives, so staff have time to put a
+ * the first 3 minutes after the booking arrives, so staff have time to put a
  * safety hold on first. Staff's own buttons on the lead page don't wait.
+ * (10 minutes until 7 Dec 2026: the whole intake must beat a person's 9.)
  */
-export const CONTACT_WAIT_MS = 10 * 60 * 1000
+export const CONTACT_WAIT_MS = 3 * 60 * 1000
 
 /** The booking arrived more than CONTACT_WAIT_MS ago. A missing or bad time waits. */
 export function contactWaitOver(bookedAt: string | null | undefined, now = Date.now()) {
