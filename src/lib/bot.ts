@@ -198,7 +198,10 @@ function sigSettled(steps: Steps, kind: "grow" | "portal", sig: string, dry: boo
   if (dry && (test?.detail as { failed?: boolean } | null)?.failed && Date.now() - new Date(test!.updated_at).getTime() < RETRY_AFTER) return true
   const bot = steps.find((s) => s.step_key === `bot_${kind}`)
   if (bot?.state === "awaiting_human" && sigOf(`bot_${kind}`) === sig) return true
-  return bot?.state === "failed" && Date.now() - new Date(bot.updated_at).getTime() < RETRY_AFTER
+  // A failure waits an hour only for the same ask: once what failed has been
+  // fixed (a corrected email, a Grow matter staff made), the new ask goes now
+  // (Mamer, 7 Dec 2026: held back an hour after her email was corrected).
+  return bot?.state === "failed" && sigOf(`bot_${kind}`) === sig && Date.now() - new Date(bot.updated_at).getTime() < RETRY_AFTER
 }
 
 // The firm's Grow setup (checked 26 Oct 2026, claude-history/notes/bot-recon-2026-10-26.md).
