@@ -5,6 +5,8 @@ import { botAllowed } from "@/lib/bot-auth"
 
 export const dynamic = "force-dynamic"
 export const fetchCache = "force-no-store"
+// A Grow convert waits up to ~40 s for Clio to make the Manage matter (lib/bot.ts).
+export const maxDuration = 60
 
 // Each job's outcomes: Lexi is paused or had nothing pending; a text is sent;
 // the Grow matter is done; a portal is opened (sent) or was already there (none).

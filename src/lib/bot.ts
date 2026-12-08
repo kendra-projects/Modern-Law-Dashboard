@@ -679,10 +679,23 @@ async function recordJobResult(
     // now (the automatic intake syncs from Clio first), not when someone next
     // opens the dashboard, and wake the bot for the portal and text that follow.
     // (Tracy Roach, 16 Nov 2026: converted 1:04 PM, linked only at 1:35 PM.)
-    const { data: lead } = await admin.from("intake_leads").select("clio_matter_id").eq("id", r.lead_id).maybeSingle()
-    if (lead && !lead.clio_matter_id) {
+    // Clio takes a little while to make the Manage matter after Grow's convert
+    // (Valenzuela, 8 Dec 2026: converted 8:18, linked 8:44 only when someone
+    // opened the lead), so look again for up to ~40 s before answering: the
+    // bot asks for its next tasks right after, and the text and portal go in
+    // the same run.
+    const converted = /convert to Clio Manage/i.test(r.note ?? "")
+    const until = Date.now() + (converted ? 40_000 : 0)
+    for (;;) {
+      const { data: lead } = await admin.from("intake_leads").select("clio_matter_id").eq("id", r.lead_id).maybeSingle()
+      if (!lead || lead.clio_matter_id) break
       await runAutoIntake(r.lead_id).catch(() => null)
-      await wakeBotFor(r.lead_id).catch(() => false)
+      const { data: after } = await admin.from("intake_leads").select("clio_matter_id").eq("id", r.lead_id).maybeSingle()
+      if (after?.clio_matter_id || Date.now() > until) {
+        await wakeBotFor(r.lead_id).catch(() => false)
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 8_000))
     }
   }
   return { approved: await autoSignoff(r.lead_id).catch(() => false) }
