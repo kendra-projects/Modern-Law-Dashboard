@@ -19,6 +19,7 @@ import { consultLocation } from "@/lib/attorney-zoom"
 import { consultPost } from "@/lib/consult-post"
 import { growConfigured, growMatterUrl, growNotesApply, growStatus } from "@/lib/grow"
 import { growNote, growState, nameDiffers, referredBy } from "@/lib/grow-note"
+import { growIntakeNotes } from "@/lib/grow-sync"
 import { autoIntakeFrom, autoIntakeMode, clioAutoMatter } from "@/lib/auto-intake"
 import { GROW_NEXT_LABEL, growNext } from "@/lib/grow-ready"
 import { conflictAutoOn, savedSearch } from "@/lib/conflict-search"
@@ -115,15 +116,19 @@ export default async function IntakeDetailPage({
     location,
     officeAddress: office?.address ?? (lead.office ? OFFICE_ADDRESSES[lead.office] : null) ?? null,
   })
-  // Staff-booked consults carry their description in Acuity's notes; the
-  // client's own booking form fills lead.description.
+  // The client's own booking form fills lead.description; a staff booking's
+  // description is in Acuity's notes or, failing that, the advocate's intake
+  // call notes on the Grow matter (as the automatic post does).
+  let description = [lead.description, appt?.notes].map((x) => x?.trim()).find(Boolean) ?? null
+  const notedGrow = growState(allSteps.filter((s) => s.step_key.startsWith("grow_"))).noted?.matterId
+  if (!description && notedGrow) description = await growIntakeNotes(notedGrow).catch(() => null)
   const post = consultPost({
     lead,
     method,
     start: consultAt,
     end: appt?.end_time ?? null,
     feePaid: appt?.paid ?? null,
-    description: lead.description ?? appt?.notes ?? null,
+    description,
   })
   const slackStep = lastDone("slack_posted")
   const slackLink = (slackStep?.detail as { link?: string } | null)?.link ?? null

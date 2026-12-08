@@ -175,6 +175,39 @@ async function noteContext(admin: Admin, leads: GrowLead[]) {
   }
 }
 
+/**
+ * The advocate's own notes on a Grow matter, for the Slack post's Description
+ * when Acuity has none (a booking staff made: Reed and Laursen, 8 Dec 2026,
+ * went out with an empty Description). Notes titled for the intake call come
+ * first; the dashboard's booking notes, LexiDesk's conversation and the lead
+ * source's message are left out. Null when there are none yet.
+ */
+export async function growIntakeNotes(matterId: string): Promise<string | null> {
+  const res = await growFetch<{ data?: { subject?: string | null; body?: string | null; created_at?: string }[] }>(`/matters/${matterId}/notes`)
+  const text = (s: string | null | undefined) =>
+    (s ?? "")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(p|div|li)>/gi, "\n")
+      .replace(/<li[^>]*>/gi, "- ")
+      .replace(/<[^>]+>/g, "")
+      .replace(/&nbsp;/g, " ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+  const notOurs = (n: { subject?: string | null; body?: string | null }) =>
+    !/^Consultation (booked|rescheduled|canceled)/i.test(n.subject ?? "") &&
+    !/Added by the Modern Law dashboard/i.test(n.body ?? "") &&
+    !/lexidesk/i.test(n.subject ?? "") &&
+    !/^Message from/i.test(n.subject ?? "")
+  const notes = (res.data ?? []).filter(notOurs).filter((n) => text(n.body))
+  const intake = notes.filter((n) => /intake|call notes|consult notes/i.test(n.subject ?? ""))
+  const pick = intake.length ? intake : notes
+  if (!pick.length) return null
+  return pick
+    .sort((a, b) => String(a.created_at ?? "").localeCompare(String(b.created_at ?? "")))
+    .map((n) => text(n.body))
+    .join("\n\n")
+}
+
 /** Post a note, unless an earlier run already posted one with this subject. */
 async function postNote(matterId: string, note: { subject: string; body: string }): Promise<string | null> {
   try {

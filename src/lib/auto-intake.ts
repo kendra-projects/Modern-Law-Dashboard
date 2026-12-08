@@ -22,6 +22,7 @@ import { consultPost, postMentions, slackEscape } from "@/lib/consult-post"
 import { consultDay, followUpPlan, manageFollowUpsOn } from "@/lib/follow-ups"
 import { advocateFromGrow, advocateSettled, BY_GROW } from "@/lib/grow-advocate"
 import { growState, nameDiffers } from "@/lib/grow-note"
+import { growIntakeNotes } from "@/lib/grow-sync"
 import { clientSetByStaff } from "@/lib/intake-steps"
 import { ADVOCATE_CLIO_NAMES } from "@/lib/intake"
 import { clearFailure, logStep } from "@/lib/intake-step-log"
@@ -161,6 +162,9 @@ const advocateOf = (lead: IntakeLead) =>
 const readyAdvocate = (s: State) => (advocateSettled(s.steps) ? advocateOf(s.lead) : null)
 
 /** The automation's own attempt at this step failed within RETRY_AFTER. */
+/** How long the Slack post waits for intake call notes when the booking has none. */
+const NOTES_WAIT_MS = 30 * 60 * 1000
+
 function backingOff(s: State, failureKey: string) {
   return s.steps.some(
     (x) =>
@@ -520,15 +524,23 @@ async function work(admin: Admin, s: State, mode: "log" | "on"): Promise<AutoInt
       const a = appt as { datetime: string | null; end_time: string | null; location: string | null; type: string | null; paid: string | null; notes: string | null } | null
       const channel = consultChannel(a?.type, lead.consult_datetime ?? a?.datetime ?? null)
       const { location } = await consultLocation(admin, lead, a?.location ?? null)
+      // The Description: the client's own words from a self-scheduled booking,
+      // else the advocate's intake call notes on the Grow matter. An empty one
+      // confuses the attorneys (8 Dec 2026), so the post waits a while for the
+      // notes before it goes out without them.
+      let description = [lead.description, a?.notes].map((x) => x?.trim()).find(Boolean) ?? null
+      if (!description && grow?.matterId) description = await growIntakeNotes(grow.matterId).catch(() => null)
+      const notesWait = !description && Date.now() - new Date(lead.created_at).getTime() < NOTES_WAIT_MS
       const post = consultPost({
         lead,
         method: consultMethod(lead.method, location),
         start: lead.consult_datetime ?? a?.datetime ?? null,
         end: a?.end_time ?? null,
         feePaid: a?.paid ?? null,
-        description: lead.description ?? a?.notes ?? null,
+        description,
       })
       if (!post.text) waiting.push(`Slack post: needs the ${post.missing.join(" and ")}`)
+      else if (notesWait) waiting.push("Slack post: waits for the intake call notes in Clio Grow (up to 30 minutes after the booking)")
       else if (dry) done.push(`post in ${channel.name}`)
       else {
         try {
