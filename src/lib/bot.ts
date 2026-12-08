@@ -407,8 +407,11 @@ async function growTask(admin: Admin, lead: IntakeLead, rows: Steps): Promise<Ex
   const gone = (x: (typeof rows)[number]) =>
     x.step_key === "bot_grow" && x.state === "failed" && String((x as { error?: string | null }).error ?? "").includes(`/matters/${matterId} answered 404`)
   if (matterId && rows.some(gone)) return null
-  // Several Grow matters could be the client's: staff pick one on the lead page first.
-  if (!matterId && rows.some((s) => s.step_key === "grow_match" && s.state === "awaiting_human")) return null
+  // Several open Grow matters could be the client's: staff pick one on the lead
+  // page first. Only a hired (past) matter is no reason to wait: that case is
+  // over, so the bot makes this consult's matter (Catalano and Hakiel, 8 Dec
+  // 2026: an hour and a day held for a pick nobody made).
+  if (!matterId && grow.match?.result === "several") return null
   // The booking is already on a Clio matter (a returning client's, or one staff
   // made): that matter is the client's Grow matter too, so never make another
   // (Khalaj, 23 Nov 2026: one made per booking).
