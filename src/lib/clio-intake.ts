@@ -665,11 +665,23 @@ export async function fillConvertedMatter(
     if (!onePerson(op)) notes.push(`Opposing party "${op}" isn't one person's full name, not linked`)
     else {
       opContactId = await opposingPartyContact(op)
-      await clioFetch("/api/v4/relationships?fields=id", {
-        method: "POST",
-        body: JSON.stringify({ data: { description: "Opposing Party", matter: { id: Number(matterId) }, contact: { id: opContactId } } }),
-      })
-      changed.push("opposing party as related contact")
+      // Grow's convert can already have linked the opposing party with no
+      // label: label that link rather than adding the contact a second time
+      // (Sharp, 8 Dec 2026: Amy Sharp twice on the matter).
+      const unlabeled = (m.relationships ?? []).find((r) => String(r.contact?.id ?? "") === String(opContactId))
+      if (unlabeled) {
+        await clioFetch(`/api/v4/relationships/${unlabeled.id}?fields=id`, {
+          method: "PATCH",
+          body: JSON.stringify({ data: { description: "Opposing Party" } }),
+        })
+        changed.push("opposing party labeled on the matter")
+      } else {
+        await clioFetch("/api/v4/relationships?fields=id", {
+          method: "POST",
+          body: JSON.stringify({ data: { description: "Opposing Party", matter: { id: Number(matterId) }, contact: { id: opContactId } } }),
+        })
+        changed.push("opposing party as related contact")
+      }
     }
   }
 
