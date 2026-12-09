@@ -279,7 +279,7 @@ export async function syncGrowNotes(leads: GrowLead[], opts: { matchLimit?: numb
     .from("intake_steps")
     .select("lead_id, step_key, state, detail, error, created_at, updated_at")
     .in("lead_id", ids)
-    .like("step_key", "grow_%")
+    .or("step_key.like.grow_%,step_key.eq.bot_grow")
   const context = await noteContext(admin, leads.filter((l) => growNotesApply(l.created_at)))
   const changed = new Set<string>()
   const toMatch: GrowLead[] = []
@@ -308,13 +308,35 @@ export async function syncGrowNotes(leads: GrowLead[], opts: { matchLimit?: numb
         await writeFollowNote(admin, lead, "rescheduled", st.noted.matterId, context)
         changed.add(lead.id)
       }
-      // Grow's client name is saved when the note goes on. Staff may rename the
-      // client in Grow/Clio afterwards (Mahan, 20 Nov 2026: "Charles" → Dorine),
-      // so while it still differs from the booking, read it again.
-      // A failed read just waits for the next sync; it isn't a note failure.
-      if (st.noted && lead.status !== "canceled" && lead.status !== "done" && nameDiffers(lead.client_first, lead.client_last, st.noted.clientName)) {
-        const matter = await growFetch<{ data: GrowMatter }>(`/matters/${st.noted.matterId}`).then((r) => r.data).catch(() => null)
-        if (!matter) continue
+      // The noted Grow matter was deleted or merged in Grow (Seames, 9 Dec
+      // 2026: staff remade it a few minutes later under the right spelling,
+      // and the lead kept pointing at the gone one, so the bot and the Slack
+      // post never ran). Forget it and match the client's current matter.
+      const leadSteps = (steps ?? []).filter((s) => s.lead_id === lead.id)
+      const goneSign = leadSteps.some(
+        (s) =>
+          (s.step_key === "bot_grow" && s.state === "failed" && String(s.error ?? "").includes(`/matters/${st.noted?.matterId} answered 404`)) ||
+          ((s.step_key === "grow_note_rescheduled" || s.step_key === "grow_note_canceled") &&
+            s.state === "skipped" &&
+            String((s.detail as { matter_id?: string } | null)?.matter_id ?? "") === st.noted?.matterId)
+      )
+      const nameOff = Boolean(st.noted) && nameDiffers(lead.client_first, lead.client_last, st.noted!.clientName)
+      if (st.noted && lead.status !== "canceled" && lead.status !== "done" && (goneSign || nameOff)) {
+        let gone = false as boolean
+        const matter = await growFetch<{ data: GrowMatter }>(`/matters/${st.noted.matterId}`)
+          .then((r) => r.data)
+          .catch((e) => {
+            gone = e instanceof Error && growMatterGone(e.message)
+            return null
+          })
+        if (gone) {
+          for (const key of ["grow_note", "grow_note_rescheduled", "grow_note_canceled", "grow_match"]) await clearStep(admin, lead.id, key)
+          if (lead.email || lead.phone) toMatch.push(lead)
+          changed.add(lead.id)
+          continue
+        }
+        // A failed read just waits for the next sync; it isn't a note failure.
+        if (!matter || !nameOff) continue
         const now = matter.client?.full_name ?? null
         if (now && now !== st.noted.clientName) {
           const { data: row } = await admin.from("intake_steps").select("id, detail").eq("lead_id", lead.id).eq("step_key", "grow_note").maybeSingle()
