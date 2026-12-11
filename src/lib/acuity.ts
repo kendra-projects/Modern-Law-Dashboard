@@ -185,6 +185,10 @@ export async function enrichLeadFromAcuity(
   // Staff set the real client (Wrong client?): a reschedule keeps them, not the booker.
   const { data: changed } = await admin.from("intake_steps").select("id").eq("lead_id", leadId).eq("step_key", "client_changed").limit(1)
   if (changed?.length) for (const k of ["client_first", "client_last", "email", "phone"] as const) delete (patch as Record<string, unknown>)[k]
+  // Staff set where the consult happens (Change place): Acuity's location can't
+  // be changed by the API, so a re-sync keeps staff's choice.
+  const { data: placed } = await admin.from("intake_steps").select("id").eq("lead_id", leadId).eq("step_key", "place_set").limit(1)
+  if (placed?.length) for (const k of ["method", "office"] as const) delete (patch as Record<string, unknown>)[k]
   const { error } = await admin
     .from("intake_leads")
     .update({

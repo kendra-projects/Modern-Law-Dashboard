@@ -30,6 +30,7 @@ import { botHandles, botModeFor, type BotKind } from "@/lib/bot"
 import type { IntakeStep } from "@/types/database"
 import { safetyHold, SAFETY_HOLD_MESSAGE } from "@/lib/safety-hold"
 import { SafetyHoldCard } from "@/components/intake/safety-hold-card"
+import { ConsultPlaceForm } from "@/components/intake/consult-place-form"
 import { ReturningClientCard } from "@/components/intake/returning-client-card"
 import { RETURNING_MESSAGE, returningDetail, returningState } from "@/lib/returning-client"
 
@@ -516,6 +517,8 @@ export default async function IntakeDetailPage({
       </Link>
 
       <SafetyHoldCard leadId={lead.id} hold={hold} />
+
+      {!halted && <ConsultPlaceForm leadId={lead.id} method={method} office={lead.office} />}
 
       {returning.length > 0 && <ReturningClientCard leadId={lead.id} client={clientName} matters={returning} />}
 

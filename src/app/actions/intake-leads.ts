@@ -10,7 +10,7 @@ import { consultDay, followUpPlan } from "@/lib/follow-ups"
 import { ADVOCATE_CLIO_NAMES } from "@/lib/intake"
 import { PORTAL_SUBJECT, portalInviteText } from "@/lib/client-messages"
 import { postMentions, slackEscape } from "@/lib/consult-post"
-import { postToChannel, slackUserIds } from "@/lib/slack"
+import { messageText, postToChannel, slackUserIds, updateMessage } from "@/lib/slack"
 import { consultChannel } from "@/lib/slack-channels"
 import { addGrowNoteTo } from "@/lib/grow-sync"
 import { clearFailure, logStep } from "@/lib/intake-step-log"
@@ -23,6 +23,7 @@ import { hideAcuityContact, restoreAcuityContact } from "@/lib/acuity-hold-conta
 import { createAdminClient } from "@/lib/supabase/admin"
 import { enrichLeadFromAcuity, fetchAcuityAppointment, isConsultType, upsertAppointment } from "@/lib/acuity"
 import { startAcuityLead } from "@/lib/acuity-lead"
+import { setAcuityWhere } from "@/lib/acuity-form"
 import { RETURNING, RETURNING_MESSAGE, returningState, type ReturningDetail } from "@/lib/returning-client"
 
 export type ActionResult = { ok: boolean; message: string }
@@ -624,6 +625,82 @@ export async function searchConflictsAgain(leadId: string): Promise<ActionResult
 // Clio sync links it on its own when exactly one of the client's matters fits.
 // When several do, staff pick it here. Only our own tables change: nothing is
 // written to Clio.
+
+/**
+ * Where the consult happens, set by staff (a Zoom booking that's really in
+ * person, say). The lead takes it, Acuity's staff form answer is written again,
+ * a Slack post already made is edited, and the confirmation text (if not sent
+ * yet) goes out with it. A text already sent can't be taken back: staff send a
+ * correction from Clio.
+ */
+export async function setConsultPlace(
+  leadId: string,
+  method: "zoom" | "phone" | "in_person",
+  office: "mesa" | "peoria" | "scottsdale" | "tucson" | null
+): Promise<ActionResult> {
+  const { supabase, user } = await requireUser()
+  if (!user) return { ok: false, message: "Not authenticated." }
+  if (!canSeeIntake(await getRole())) return { ok: false, message: "Not allowed." }
+  if (method === "in_person" && !office) return { ok: false, message: "Pick the office." }
+  const { data: lead } = await supabase.from("intake_leads").select("*").eq("id", leadId).maybeSingle()
+  if (!lead) return { ok: false, message: "Lead not found." }
+  if (lead.status === "canceled" || lead.status === "stopped") return { ok: false, message: `This lead is ${lead.status}.` }
+
+  const by = user.email ?? user.id
+  const place = { method, office: method === "in_person" ? office : null }
+  const label = method === "in_person" ? `In person (${office})` : method === "phone" ? "Phone" : "Zoom"
+  const { error } = await supabase.from("intake_leads").update(place).eq("id", leadId)
+  if (error) return { ok: false, message: "Could not save." }
+  const notes: string[] = []
+
+  let acuity: string | null = null
+  try {
+    acuity = await setAcuityWhere(supabase, { ...lead, ...place })
+    notes.push(`Acuity now says "${acuity}".`)
+  } catch (e) {
+    notes.push(`Acuity not changed: ${e instanceof Error ? e.message : "error"}.`)
+  }
+
+  const { data: posts } = await supabase
+    .from("intake_steps")
+    .select("detail")
+    .eq("lead_id", leadId)
+    .eq("step_key", "slack_posted")
+    .eq("state", "done")
+    .order("created_at", { ascending: false })
+    .limit(1)
+  const post = posts?.[0]?.detail as unknown as { ts?: string; channel?: string } | null
+  let slack: string | null = null
+  if (post?.ts && post.channel) {
+    try {
+      const old = await messageText(post.channel, post.ts)
+      const how = method === "phone" ? "PHONE" : method === "in_person" ? `IN PERSON @ ${office}` : "ZOOM"
+      const fixed = old?.replace(/\b(?:ZOOM|PHONE|IN PERSON(?: @ [a-z]+)?)(?= (?:Initial Consultation|Limited Scope Strategy Session|Free))/, how)
+      if (!old) notes.push("The Slack post is gone, so it wasn't edited.")
+      else if (fixed === old) notes.push("Slack post already right.")
+      else {
+        await updateMessage(post.channel, post.ts, fixed!)
+        slack = "edited"
+        notes.push("Slack post edited.")
+      }
+    } catch (e) {
+      notes.push(`Slack post not edited: ${e instanceof Error ? e.message : "error"}.`)
+    }
+  }
+
+  const { data: texted } = await supabase.from("intake_steps").select("id").eq("lead_id", leadId).eq("step_key", "clio_text_sent").eq("state", "done").limit(1)
+  if (texted?.length) notes.push("The confirmation text already went out with the old place: send the client a correction from Clio.")
+
+  await logStep(supabase, {
+    lead_id: leadId,
+    step_key: "place_set",
+    state: "done",
+    detail: { from: lead.method, from_office: lead.office, to: method, office: place.office, acuity, slack, by },
+  })
+  const auto = await runAutoIntake(leadId).catch(() => null)
+  revalidatePath(`/intake/${leadId}`)
+  return { ok: true, message: `Consult is now ${label}. ${notes.join(" ")}${autoIntakeMessage(auto)}` }
+}
 
 const EARLY_STATUSES = ["received", "enriched", "conflict_pending", "conflict_clear"]
 

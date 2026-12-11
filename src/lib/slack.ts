@@ -115,6 +115,11 @@ export async function postToChannel(channel: string, text: string, threadTs?: st
   return { ts: r.ts, channel: r.channel, link: messageLink(r.channel, r.ts) }
 }
 
+/** Rewrite one of the bot's own messages. */
+export async function updateMessage(channel: string, ts: string, text: string) {
+  await slack("chat.update", { channel, ts, text })
+}
+
 /** One message's text, or null when it's gone. */
 export async function messageText(channel: string, ts: string): Promise<string | null> {
   const r = await slack<{ messages: { ts: string; text?: string }[] }>("conversations.history", {

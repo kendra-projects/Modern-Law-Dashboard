@@ -163,3 +163,30 @@ export async function fillAcuityForm(db: Db, lead: Lead): Promise<{ changed: str
   }
   return { changed: Array.from(want.keys(), (id) => LABEL[id]), notes }
 }
+
+/**
+ * Staff changed where the consult happens: write the staff form's
+ * "Zoom Link, Office Address, or Phone Number" answer again, over what was there.
+ */
+export async function setAcuityWhere(db: Db, lead: Lead): Promise<string> {
+  const auth = acuityAuth()
+  if (!auth) throw new Error("Acuity isn't connected (ACUITY_USER_ID / ACUITY_API_KEY).")
+  if (!lead.external_id) throw new Error("The lead has no Acuity appointment id.")
+  const appt = await fetchAcuityAppointment(lead.external_id)
+  if (!appt) throw new Error("Couldn't read the Acuity appointment.")
+  // The appointment's own Zoom location would win over the new place: only the
+  // staff form answer is ours to change.
+  const where = await whereValue(db, lead, lead.method === "zoom" ? appt.location ?? null : null)
+  if (!where) throw new Error("No Zoom link, office address or phone number to put in Acuity.")
+  const res = await fetch(`https://acuityscheduling.com/api/v1/appointments/${lead.external_id}?admin=true&noEmail=true`, {
+    method: "PUT",
+    headers: { Authorization: auth, "Content-Type": "application/json" },
+    body: JSON.stringify({ firstName: appt.firstName, lastName: appt.lastName, fields: [{ id: FIELD.where, value: where }] }),
+    cache: "no-store",
+  })
+  if (!res.ok) {
+    const body = (await res.text().catch(() => "")).slice(0, 200)
+    throw new Error(`Acuity didn't take the new place (${res.status}) ${body}`.trim())
+  }
+  return where
+}
