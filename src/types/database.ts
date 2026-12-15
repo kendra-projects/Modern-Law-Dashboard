@@ -60,66 +60,6 @@ export type Database = {
         }
         Relationships: []
       }
-      payments: {
-        Row: {
-          id: string
-          source: string
-          reference: string
-          payer: string | null
-          payer_email: string | null
-          amount: number
-          description: string | null
-          account: string | null
-          card: string | null
-          paid_at: string
-          lead_id: string | null
-          matched_by: string | null
-          claimed_at: string | null
-          noted_at: string | null
-          asked_at: string | null
-          error: string | null
-          created_at: string
-        }
-        Insert: {
-          id?: string
-          source: string
-          reference: string
-          payer?: string | null
-          payer_email?: string | null
-          amount: number
-          description?: string | null
-          account?: string | null
-          card?: string | null
-          paid_at: string
-          lead_id?: string | null
-          matched_by?: string | null
-          claimed_at?: string | null
-          noted_at?: string | null
-          asked_at?: string | null
-          error?: string | null
-          created_at?: string
-        }
-        Update: {
-          id?: string
-          source?: string
-          reference?: string
-          payer?: string | null
-          payer_email?: string | null
-          amount?: number
-          description?: string | null
-          account?: string | null
-          card?: string | null
-          paid_at?: string
-          lead_id?: string | null
-          matched_by?: string | null
-          claimed_at?: string | null
-          noted_at?: string | null
-          asked_at?: string | null
-          error?: string | null
-          created_at?: string
-        }
-        Relationships: []
-      }
       episodes_content: {
         Row: {
           bannerbear_image_url: string | null
