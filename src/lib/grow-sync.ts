@@ -209,7 +209,7 @@ export async function growIntakeNotes(matterId: string): Promise<string | null> 
 }
 
 /** Post a note, unless an earlier run already posted one with this subject. */
-async function postNote(matterId: string, note: { subject: string; body: string }): Promise<string | null> {
+export async function postNote(matterId: string, note: { subject: string; body: string }): Promise<string | null> {
   try {
     const existing = await growFetch<{ data?: { id: number; subject?: string }[] }>(`/matters/${matterId}/notes`)
     const same = (existing.data ?? []).find((n) => n.subject === note.subject)

@@ -11,6 +11,7 @@ import { onSafetyHold } from "@/lib/safety-hold"
 import { checkReturningClient, RETURNING } from "@/lib/returning-client"
 import { ACUITY_CONTACT_HIDDEN, hideAcuityContact } from "@/lib/acuity-hold-contact"
 import { wakeBotFor, wakeBotIfWork } from "@/lib/bot"
+import { syncPayments } from "@/lib/payments"
 
 export const dynamic = "force-dynamic"
 export const maxDuration = 60
@@ -51,13 +52,15 @@ async function run(request: NextRequest) {
       ])
       // Then the automatic intake steps that couldn't run before (Clio down,
       // a Slack hiccup). After the sync, so they see what staff already did.
-      const [auto, conflict, lexi] = await Promise.all([
+      // Payments go after the Grow sync too: their note needs the matter it found.
+      const [auto, conflict, lexi, payments] = await Promise.all([
         runAutoIntakeForOpenLeads().catch(() => ({ checked: 0, ran: 0 })),
         runConflictSearchForOpenLeads().catch(() => ({ checked: 0, ran: 0, cleared: 0 })),
         markLexiBooked().catch(() => 0),
+        syncPayments().catch(() => ({ noted: 0, asked: 0 })),
       ])
       // Matter fills Clio refused are retried on their own (api/intake/bot/fills).
-      const changed = clio.changed + slack.changed + grow.changed + auto.ran + conflict.ran + conflict.cleared + lexi
+      const changed = clio.changed + slack.changed + grow.changed + auto.ran + conflict.ran + conflict.cleared + lexi + payments.noted
       // A matter linked or a check cleared can make a lead ready for the bot.
       if (clio.changed || auto.ran || conflict.cleared) await wakeBotIfWork().catch(() => false)
       return NextResponse.json({
@@ -68,6 +71,7 @@ async function run(request: NextRequest) {
         grow,
         auto,
         conflict,
+        payments,
       })
     }
 

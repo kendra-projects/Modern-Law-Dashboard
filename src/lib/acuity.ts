@@ -102,6 +102,21 @@ export async function fetchAcuityAppointment(
   }
 }
 
+export type AcuityPayment = { transactionID: string; created: string; processor: string; amount: string }
+
+/** What was paid on the booking in Acuity (Stripe). Acuity doesn't say whose card it was. */
+export async function fetchAcuityPayments(id: string | number): Promise<AcuityPayment[]> {
+  const creds = acuityCreds()
+  if (!creds) return []
+  const auth = Buffer.from(`${creds.userId}:${creds.apiKey}`).toString("base64")
+  const res = await fetch(`https://acuityscheduling.com/api/v1/appointments/${id}/payments`, {
+    headers: { Authorization: `Basic ${auth}` },
+    cache: "no-store",
+  })
+  if (!res.ok) throw new Error(`Acuity didn't give the booking's payments (${res.status}).`)
+  return (await res.json()) as AcuityPayment[]
+}
+
 /**
  * Turn an Acuity appointment into an intake_leads patch. Direct fields map to
  * columns; form answers map by numeric field id (see acuity-map). Anything

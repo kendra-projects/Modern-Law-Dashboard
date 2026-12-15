@@ -1,6 +1,7 @@
 import type { createAdminClient } from "@/lib/supabase/admin"
 import { enrichLeadFromAcuity, upsertAppointment, type AcuityAppointment } from "@/lib/acuity"
 import { syncGrowForLead } from "@/lib/grow-sync"
+import { syncPayments } from "@/lib/payments"
 import { runAutoIntake } from "@/lib/auto-intake"
 import { wakeBotFor } from "@/lib/bot"
 import { markLexiBooked } from "@/lib/lexi-followups"
@@ -14,12 +15,17 @@ type Admin = NonNullable<ReturnType<typeof createAdminClient>>
 
 /**
  * The booking note on the client's Clio Grow matter, right away when the
- * matter is already there. Capped at a few seconds so Acuity gets its answer
- * quickly; whatever doesn't finish, the regular sync picks up (it never posts
- * the same note twice).
+ * matter is already there, then the note for a payment that was waiting for
+ * the booking. Capped at a few seconds so Acuity gets its answer quickly;
+ * whatever doesn't finish, the regular sync picks up (it never posts the same
+ * note twice).
  */
 export async function growNoteSoon(leadId: string) {
-  await Promise.race([syncGrowForLead(leadId).catch(() => []), new Promise((r) => setTimeout(r, 8000))])
+  const notes = syncGrowForLead(leadId)
+    .catch(() => [])
+    .then(() => syncPayments())
+    .catch(() => null)
+  await Promise.race([notes, new Promise((r) => setTimeout(r, 8000))])
 }
 
 /** The conflict search for a self-scheduled booking, before its #clientadvocates alert. Same cap. */
