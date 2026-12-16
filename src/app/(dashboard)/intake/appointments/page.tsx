@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils"
 import { AppointmentsListSkeleton } from "@/components/intake/intake-skeletons"
 import { StartIntakeButton } from "@/components/intake/start-intake-button"
 import { isConsultType } from "@/lib/acuity"
+import { isMediationType } from "@/lib/mediation-hold"
 import {
   FilterTransition,
   FilterLink,
@@ -233,7 +234,7 @@ export default async function AppointmentsPage({
                         </span>
                         <span className="flex shrink-0 items-center gap-2">
                           <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", KIND_PILL[k].cls)}>
-                            {KIND_PILL[k].label}
+                            {k === "consult" && isMediationType(a.type) ? "Mediation consult" : KIND_PILL[k].label}
                           </span>
                           {a.canceled && (
                             <span className="rounded-full bg-destructive/15 px-2 py-0.5 text-xs font-medium text-destructive">

@@ -28,6 +28,7 @@ import { mailConfigured } from "@/lib/mail"
 import { CONFLICT_EMAIL, conflictEmailTo } from "@/lib/conflict-email"
 import { botHandles, botModeFor, type BotKind } from "@/lib/bot"
 import type { IntakeStep } from "@/types/database"
+import { mediationHeld } from "@/lib/mediation-hold"
 import { safetyHold, SAFETY_HOLD_MESSAGE } from "@/lib/safety-hold"
 import { SafetyHoldCard } from "@/components/intake/safety-hold-card"
 import { ConsultPlaceForm } from "@/components/intake/consult-place-form"
@@ -80,6 +81,7 @@ export default async function IntakeDetailPage({
   if (!lead) notFound()
   const allSteps = (steps ?? []) as IntakeStep[]
   const hold = safetyHold(allSteps)
+  const mediation = lead.status === "stopped" && mediationHeld(allSteps)
   const returning = returningState(allSteps) === "waiting" ? returningDetail(allSteps)?.matters ?? [] : []
 
   // Who did a step and when: a person, or "Clio" when the sync found the work
@@ -524,10 +526,10 @@ export default async function IntakeDetailPage({
 
       <LeadView
         name={clientName}
-        status={lead.status.replace(/_/g, " ")}
+        status={mediation ? "mediation: on hold" : lead.status.replace(/_/g, " ")}
         facts={facts}
         steps={workspace}
-        note={halted ? `This lead is ${lead.status}. Nothing further will run for it.` : undefined}
+        note={mediation ? "Mediation consult: on hold. Mediation has its own process, so nothing automated runs for this lead." : halted ? `This lead is ${lead.status}. Nothing further will run for it.` : undefined}
         activity={activity}
         initialStep={searchParams.step}
       />

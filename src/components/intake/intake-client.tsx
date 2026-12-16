@@ -40,7 +40,7 @@ const STATUS_META: Record<
 // Status filter groups: what the team thinks in, not the raw pipeline states.
 // "Grow matter" is the advocate's queue: conflict clear, no Manage matter yet,
 // so the matter is to be made (or converted) in Clio Grow (lib/grow-ready.ts).
-type Group = "all" | "new" | "grow" | "progress" | "done" | "canceled" | "stopped"
+type Group = "all" | "new" | "grow" | "progress" | "done" | "canceled" | "stopped" | "mediation"
 const GROUPS: { key: Group; label: string }[] = [
   { key: "all", label: "All statuses" },
   { key: "new", label: "New" },
@@ -49,8 +49,10 @@ const GROUPS: { key: Group; label: string }[] = [
   { key: "done", label: "Approved" },
   { key: "canceled", label: "Canceled" },
   { key: "stopped", label: "Stopped" },
+  { key: "mediation", label: "Mediation on hold" },
 ]
-function groupOf(s: IntakeLeadStatus, next: GrowNext | null): Exclude<Group, "all"> {
+function groupOf(s: IntakeLeadStatus, next: GrowNext | null, mediation: boolean): Exclude<Group, "all"> {
+  if (mediation && s === "stopped") return "mediation"
   if (next) return "grow"
   if (s === "received" || s === "enriched" || s === "conflict_pending") return "new"
   if (s === "done") return "done"
@@ -74,7 +76,8 @@ function fmtDate(iso: string | null) {
   })
 }
 
-export function IntakeClient({ leads, growMatter, onHold = [] }: { leads: IntakeLead[]; growMatter: string[]; onHold?: string[] }) {
+export function IntakeClient({ leads, growMatter, onHold = [], mediation = [] }: { leads: IntakeLead[]; growMatter: string[]; onHold?: string[]; mediation?: string[] }) {
+  const mediationIds = new Set(mediation)
   const held = new Set(onHold)
   const pending = leads.filter((l) =>
     ["conflict_pending", "slack_pending"].includes(l.status)
@@ -101,12 +104,12 @@ export function IntakeClient({ leads, growMatter, onHold = [] }: { leads: Intake
   })
   const counts = base.reduce<Record<Group, number>>(
     (acc, l) => {
-      const g = groupOf(l.status, nextOf(l))
+      const g = groupOf(l.status, nextOf(l), mediationIds.has(l.id))
       return { ...acc, [g]: acc[g] + 1 }
     },
-    { all: base.length, new: 0, grow: 0, progress: 0, done: 0, canceled: 0, stopped: 0 }
+    { all: base.length, new: 0, grow: 0, progress: 0, done: 0, canceled: 0, stopped: 0, mediation: 0 }
   )
-  const shown = group === "all" ? base : base.filter((l) => groupOf(l.status, nextOf(l)) === group)
+  const shown = group === "all" ? base : base.filter((l) => groupOf(l.status, nextOf(l), mediationIds.has(l.id)) === group)
 
   // Opening a lead swaps the queue for the lead skeleton on the click itself,
   // instead of waiting for the server's first byte.
@@ -201,7 +204,7 @@ export function IntakeClient({ leads, growMatter, onHold = [] }: { leads: Intake
               )}
               {shown.map((l) => {
                 const next = nextOf(l)
-                const meta = next ? { label: GROW_NEXT_LABEL[next], tone: "bg-accent/15 text-accent" } : STATUS_META[l.status]
+                const meta = mediationIds.has(l.id) && l.status === "stopped" ? { label: "Mediation: on hold", tone: "bg-accent/15 text-accent" } : next ? { label: GROW_NEXT_LABEL[next], tone: "bg-accent/15 text-accent" } : STATUS_META[l.status]
                 return (
                   <tr
                     key={l.id}

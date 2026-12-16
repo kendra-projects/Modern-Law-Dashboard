@@ -46,6 +46,7 @@ export function describeStep(s: Pick<IntakeStep, "step_key" | "state" | "detail"
     if (r.decision === "new") return "Returning client, new case: the bot makes a new matter"
     return "Not a returning client: no open matters in Clio"
   }
+  if (s.step_key === "mediation_hold") return "Mediation consult: on hold, nothing automated runs"
   if (s.step_key === "place_set") {
     const d = (s.detail ?? {}) as { to?: string; office?: string | null; by?: string }
     const to = d.to === "in_person" ? `in person${d.office ? ` (${d.office})` : ""}` : d.to === "phone" ? "phone" : "Zoom"

@@ -9,6 +9,7 @@ import { runConflictSearch } from "@/lib/conflict-search"
 import { sendSelfScheduleAlert } from "@/lib/self-schedule-alert"
 import { holdFromAcuity } from "@/lib/safety-hold"
 import { hideAcuityContact } from "@/lib/acuity-hold-contact"
+import { isMediationType, logMediationHold } from "@/lib/mediation-hold"
 import type { Json } from "@/types/database"
 
 type Admin = NonNullable<ReturnType<typeof createAdminClient>>
@@ -46,18 +47,23 @@ export async function startAcuityLead(
   appt: AcuityAppointment | null,
   raw: Record<string, unknown>
 ): Promise<{ id: string | null; error?: string }> {
+  // A mediation consult is only shown on the dashboard (lib/mediation-hold.ts):
+  // stopped from the start, so no sync can pick it up in between.
+  const mediation = isMediationType(appt?.type)
   const { data: created, error } = await admin
     .from("intake_leads")
     .insert({
       source: "acuity",
       external_id: appointmentId,
-      status: "received",
+      status: mediation ? "stopped" : "received",
       raw_payload: raw as unknown as Json,
     })
     .select("id")
     .maybeSingle()
   if (error) return { id: null, error: error.message }
   if (!created?.id) return { id: null }
+
+  if (mediation) await logMediationHold(admin, created.id, appt?.type)
 
   // First, before any automation: a safety concern answered when booking puts
   // the lead on hold (lib/safety-hold.ts).
@@ -69,6 +75,7 @@ export async function startAcuityLead(
   } catch {
     /* best-effort */
   }
+  if (mediation) return { id: created.id }
   // Booked through Lexi: LexiDesk stops its own follow-ups.
   await markLexiBooked(created.id).catch(() => 0)
   // The #clientadvocates heads-up for a consult the client booked themselves,

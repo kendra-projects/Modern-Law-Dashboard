@@ -1,6 +1,7 @@
 import { createClient } from "@/lib/supabase/server"
 import { IntakeClient } from "@/components/intake/intake-client"
 import { growMatterLeads } from "@/lib/grow-ready-server"
+import { mediationLeads } from "@/lib/mediation-hold"
 import { leadsOnHold } from "@/lib/safety-hold"
 import type { IntakeLead } from "@/types/database"
 
@@ -15,6 +16,7 @@ export default async function IntakePage() {
     .limit(200)
 
   const leads = (data ?? []) as unknown as IntakeLead[]
-  const [growMatter, held] = await Promise.all([growMatterLeads(supabase, leads), leadsOnHold(supabase, leads.map((l) => l.id))])
-  return <IntakeClient leads={leads} growMatter={growMatter} onHold={Array.from(held)} />
+  const ids = leads.map((l) => l.id)
+  const [growMatter, held, mediation] = await Promise.all([growMatterLeads(supabase, leads), leadsOnHold(supabase, ids), mediationLeads(supabase, ids)])
+  return <IntakeClient leads={leads} growMatter={growMatter} onHold={Array.from(held)} mediation={mediation} />
 }

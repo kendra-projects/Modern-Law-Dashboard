@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto"
 
 import { fetchAcuityPayments } from "@/lib/acuity"
 import { growStatus } from "@/lib/grow"
+import { isMediationType } from "@/lib/mediation-hold"
 import { postNote } from "@/lib/grow-sync"
 import { looksLikeConsult, matchPayment, money, paymentNote, type ClioPayment, type NotePayment, type PaymentLead } from "@/lib/payment-match"
 import { CLIENT_ADVOCATES_CHANNEL, postToChannel, slackConfigured } from "@/lib/slack"
@@ -155,12 +156,12 @@ export async function syncPayments(): Promise<{ noted: number; asked: number }> 
   const { data } = await admin
     .from("intake_leads")
     .select(
-      "id, external_id, client_first, client_last, email, created_at, consulting_attorney, status, price:raw_payload->acuity->>price, amountPaid:raw_payload->acuity->>amountPaid"
+      "id, external_id, client_first, client_last, email, created_at, consulting_attorney, status, price:raw_payload->acuity->>price, amountPaid:raw_payload->acuity->>amountPaid, type:raw_payload->acuity->>type"
     )
     .gte("created_at", new Date(Date.now() - 105 * DAY).toISOString())
     .order("created_at", { ascending: false })
     .limit(1000)
-  const leads = (data ?? []) as unknown as (PaymentLead & { external_id: string | null })[]
+  const leads = (data ?? []) as unknown as (PaymentLead & { external_id: string | null; type: string | null })[]
 
   let kept = await keptPayments(admin)
   if (await saveStripePayments(admin, leads, kept)) kept = await keptPayments(admin)
@@ -218,9 +219,16 @@ export async function syncPayments(): Promise<{ noted: number; asked: number }> 
   }
 
   if (!slackConfigured()) return out
+  // A mediation consult's payment isn't asked about: nothing is done with those yet (lib/mediation-hold.ts).
+  const mediation = leads.filter((l) => l.status === "stopped" && isMediationType(l.type)).map((l) => ({ ...l, status: "received" as const }))
+  const forMediation = (p: Saved) => {
+    if (isMediationType(p.description)) return true
+    const m = matchPayment(asPayment(p), mediation, taken)
+    return Boolean(m && m.how !== "booking")
+  }
   for (const row of open) {
     const p = row.p
-    if (p.lead_id || p.asked_at || p.source !== "clio" || !looksLikeConsult(p) || Date.now() - Date.parse(p.paid_at) < ASK_AFTER) continue
+    if (p.lead_id || p.asked_at || p.source !== "clio" || !looksLikeConsult(p) || Date.now() - Date.parse(p.paid_at) < ASK_AFTER || forMediation(p)) continue
     if (!(await change(admin, row, { asked_at: now() }))) continue
     try {
       await postToChannel(

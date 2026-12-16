@@ -18,6 +18,7 @@ import { autoIntakeMessage, autoSignoff, runAutoIntake } from "@/lib/auto-intake
 import { wakeBotFor } from "@/lib/bot"
 import { CONFLICT_SEARCH, runConflictSearch, type ConflictSearch } from "@/lib/conflict-search"
 import { conflictSearchLine } from "@/lib/intake-steps"
+import { isMediationType, mediationLeads } from "@/lib/mediation-hold"
 import { holdEmail, onSafetyHold, SAFETY_HOLD, SAFETY_HOLD_MESSAGE } from "@/lib/safety-hold"
 import { hideAcuityContact, restoreAcuityContact } from "@/lib/acuity-hold-contact"
 import { createAdminClient } from "@/lib/supabase/admin"
@@ -127,10 +128,12 @@ export async function reopenConflict(leadId: string): Promise<ActionResult> {
     return { ok: false, message: "This lead wasn't stopped by a conflict." }
 
   // Back to the decision point: pending check, early status, so the conflict
-  // step shows its buttons again and the lead leaves the stopped list.
+  // step shows its buttons again and the lead leaves the stopped list. A
+  // mediation consult stays stopped (lib/mediation-hold.ts).
+  const mediation = (await mediationLeads(supabase, [leadId])).length > 0
   const { error } = await supabase
     .from("intake_leads")
-    .update({ conflict_status: "pending", status: "conflict_pending" })
+    .update({ conflict_status: "pending", status: mediation ? "stopped" : "conflict_pending" })
     .eq("id", leadId)
   if (error) return { ok: false, message: "Could not reopen the conflict check." }
 
@@ -954,7 +957,7 @@ export async function startIntakeFromAppointment(acuityId: string): Promise<Acti
   if (!made.id) return { ok: false, message: made.error ?? "Couldn't create the lead." }
   revalidatePath("/intake/appointments")
   revalidatePath("/intake")
-  return { ok: true, message: "Intake started." }
+  return { ok: true, message: isMediationType(appt.type) ? "Added to the queue, on hold: mediation consults have their own process." : "Intake started." }
 }
 
 /**
