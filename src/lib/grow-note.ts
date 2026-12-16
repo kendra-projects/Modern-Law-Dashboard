@@ -70,17 +70,45 @@ const nameWords = (s: string) =>
     .split(" ")
     .filter(Boolean)
 
+const SUFFIXES = new Set(["jr", "sr", "ii", "iii", "iv"])
+
+/** First name, last name and any Jr / Sr / II of a full name ("Last, First" is read as First Last). */
+function nameParts(name: string | null) {
+  const [before, after] = (name ?? "").split(",", 2)
+  // "Javier Pastor, Jr" is a suffix after the comma, not a first name.
+  const tail = after != null ? nameWords(after) : []
+  const turned = after != null && !(tail.length === 1 && SUFFIXES.has(tail[0]))
+  const words = nameWords(turned ? `${after} ${before}` : `${before} ${after ?? ""}`)
+  const suffix = words.length > 2 ? words.find((w, i) => i > 0 && SUFFIXES.has(w)) ?? null : null
+  const rest = suffix ? words.filter((w, i) => i === 0 || !SUFFIXES.has(w)) : words
+  return { first: rest[0] ?? "", last: rest[rest.length - 1] ?? "", suffix }
+}
+
 /**
  * Whether Grow spells the client's name differently from the booking: a typo,
- * or a nickname against the legal name. Compares the first and last names
- * ("Last, First" in Grow is read as First Last); a middle name doesn't count.
+ * or a nickname against the legal name. Compares the first and last names; a
+ * middle name doesn't count, nor does a Jr or Sr only one side has (Pastor, 16
+ * Dec 2026). Jr against Sr is a difference: a father and a son.
  */
 export function nameDiffers(first: string | null, last: string | null, growName: string | null): boolean {
-  const booked = nameWords([first, last].filter(Boolean).join(" "))
-  const [before, after] = (growName ?? "").split(",", 2)
-  const grow = nameWords(after != null ? `${after} ${before}` : before)
-  if (!booked.length || !grow.length) return false
-  return booked[0] !== grow[0] || booked[booked.length - 1] !== grow[grow.length - 1]
+  const booked = nameParts([first, last].filter(Boolean).join(" "))
+  const grow = nameParts(growName)
+  if (!booked.first || !grow.first) return false
+  if (booked.suffix && grow.suffix && booked.suffix !== grow.suffix) return true
+  return booked.first !== grow.first || booked.last !== grow.last
+}
+
+/**
+ * Two spellings of one person: the same last name, and first names that start
+ * alike (Rosanna and Rosann, Andrew and Andy). A relative on the same email or
+ * phone has another first name, so isn't taken for the client.
+ */
+export function sameClientSpelling(first: string | null, last: string | null, otherName: string | null): boolean {
+  const a = nameParts([first, last].filter(Boolean).join(" "))
+  const b = nameParts(otherName)
+  if (!a.first || !b.first || !a.last || a.last !== b.last) return false
+  if (a.suffix && b.suffix && a.suffix !== b.suffix) return false
+  return a.first === b.first || (a.first.length >= 3 && b.first.length >= 3 && a.first.slice(0, 3) === b.first.slice(0, 3))
 }
 
 /** Lines with a value only; blocks separated by one blank line. */

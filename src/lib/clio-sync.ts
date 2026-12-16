@@ -1,8 +1,10 @@
 import "server-only"
 
 import { clioFetch, clioStatus } from "@/lib/clio"
-import { contactMatters, findClioContact, matterTaskNames, sameClientContacts, type ClioMatter } from "@/lib/clio-intake"
+import { contactMatters, findClioContact, matterTaskNames, matterWithClient, sameClientContacts, splitName, type ClioMatter } from "@/lib/clio-intake"
 import { FOLLOW_UPS } from "@/lib/follow-ups"
+import { growFetch, growStatus } from "@/lib/grow"
+import { nameDiffers, sameClientSpelling } from "@/lib/grow-note"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { clearFailure, logStep } from "@/lib/intake-step-log"
 import type { IntakeLead } from "@/types/database"
@@ -23,6 +25,81 @@ type Lead = Pick<
 
 type Conversation = { id: number; memberships?: { member?: { id: number; type: string } | null }[] | null }
 
+type Admin = NonNullable<ReturnType<typeof createAdminClient>>
+
+/**
+ * The Manage matter the lead's Grow matter was converted to. Grow keeps its id
+ * (clio_id), so this doesn't depend on how the name is spelled: Rosann
+ * Enriquez, Andy Hakiel and Javier Pastor Jr (Dec 2026) were converted but
+ * never linked, because the booking spelled them another way. The lead takes
+ * Clio's spelling. A matter under someone else (a relative sharing the email or
+ * phone) is left for staff. Returns the ids it linked, or null.
+ */
+export async function linkFromGrowMatter(admin: Admin, leadId: string): Promise<{ matterId: string; contactId: string } | null> {
+  const { data: lead } = await admin
+    .from("intake_leads")
+    .select("id, client_first, client_last, status, created_at, clio_client_contact_id, clio_matter_id")
+    .eq("id", leadId)
+    .maybeSingle()
+  if (!lead || lead.clio_matter_id) return null
+  const { data: note } = await admin
+    .from("intake_steps")
+    .select("detail")
+    .eq("lead_id", leadId)
+    .eq("step_key", "grow_note")
+    .eq("state", "done")
+    .maybeSingle()
+  const growId = (note?.detail as { matter_id?: string | number } | null)?.matter_id
+  if (growId == null || !(await growStatus()).connected) return null
+  const { data: grow } = await growFetch<{ data: { clio_id?: string | number | null } }>(`/matters/${growId}`)
+  if (!grow?.clio_id) return null
+
+  const matter = await matterWithClient(String(grow.clio_id))
+  const client = matter?.client
+  if (!matter || !client || matter.status === "Closed") return null
+  // One from well before the booking is a returning client's earlier case: staff decide.
+  if (new Date(matter.created_at).getTime() < new Date(lead.created_at).getTime() - 3 * DAY) return null
+  const differs = nameDiffers(lead.client_first, lead.client_last, client.name)
+  if (differs && !sameClientSpelling(lead.client_first, lead.client_last, client.name)) return null
+
+  const split = splitName(client.name)
+  const name = client.first_name || client.last_name
+    ? { first: client.first_name ?? "", last: client.last_name ?? "" }
+    : { first: split.first_name, last: split.last_name }
+  const matterId = String(matter.id)
+  const contactId = String(client.id)
+  // Only while nothing has linked the lead in the meantime (staff, another sync).
+  const { data: linked } = await admin
+    .from("intake_leads")
+    .update({
+      clio_matter_id: matterId,
+      clio_client_contact_id: contactId,
+      ...(differs ? { client_first: name.first || null, client_last: name.last || null } : {}),
+      ...(EARLY.includes(lead.status) ? { status: "matter_created" as const } : {}),
+    })
+    .eq("id", leadId)
+    .is("clio_matter_id", null)
+    .select("id")
+  if (!linked?.length) return null
+
+  const log = (step_key: string, detail: Record<string, unknown>) =>
+    logStep(admin, { lead_id: leadId, step_key, state: "done", detail: { action: "detected", from_grow: true, ...detail } })
+  if (differs)
+    // Also keeps Clio's spelling when Acuity sends the booking again (lib/acuity.ts).
+    await log("client_changed", {
+      from: [lead.client_first, lead.client_last].filter(Boolean).join(" "),
+      to: [name.first, name.last].filter(Boolean).join(" "),
+      contact_id: client.id,
+      matter_id: matter.id,
+      display: matter.display_number,
+      by: "Automatic",
+    })
+  if (contactId !== lead.clio_client_contact_id) await log("clio_contact", { contact_id: client.id })
+  await log("clio_matter", { matter_id: matter.id, display: matter.display_number })
+  await clearFailure(admin, leadId, "clio_create")
+  return { matterId, contactId }
+}
+
 /** What changed for one lead, for the caller to report. */
 export async function syncLeadFromClio(lead: Lead): Promise<string[]> {
   const admin = createAdminClient()
@@ -34,6 +111,17 @@ export async function syncLeadFromClio(lead: Lead): Promise<string[]> {
     logStep(admin, { lead_id: lead.id, step_key, state: "done", detail: { action: "detected", ...detail } })
 
   let contactId = lead.clio_client_contact_id
+  let matterId = lead.clio_matter_id
+  // The matter Grow converted to comes first; the search by name below is for
+  // matters made straight in Clio. Grow not answering leaves it to the search.
+  if (!matterId) {
+    const linked = await linkFromGrowMatter(admin, lead.id).catch(() => null)
+    if (linked) {
+      matterId = linked.matterId
+      contactId = linked.contactId
+      changes.push("matter")
+    }
+  }
   if (!contactId) {
     const { contact } = await findClioContact(lead)
     if (contact) {
@@ -44,7 +132,6 @@ export async function syncLeadFromClio(lead: Lead): Promise<string[]> {
     }
   }
 
-  let matterId = lead.clio_matter_id
   if (!matterId && contactId) {
     // The consult's matter is one opened for this person around or after the
     // booking. Only link when exactly one fits; otherwise staff pick it with the

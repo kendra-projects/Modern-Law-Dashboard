@@ -81,13 +81,14 @@ export async function clioContact(id: string | number) {
 export async function matterWithClient(ref: string) {
   const id = ref.match(/matters\/(\d+)/)?.[1] ?? ref.trim().match(/^\d+$/)?.[0]
   if (!id) return null
-  const fields = "id,display_number,status,client{id,name,first_name,last_name,primary_email_address,primary_phone_number}"
+  const fields = "id,display_number,status,created_at,client{id,name,first_name,last_name,primary_email_address,primary_phone_number}"
   const m = (
     await clioFetch<{
       data: {
         id: number
         display_number: string
         status: string
+        created_at: string
         client?: { id: number; name: string; first_name?: string | null; last_name?: string | null; primary_email_address?: string | null; primary_phone_number?: string | null } | null
       }
     }>(`/api/v4/matters/${id}?fields=${encodeURIComponent(fields)}`)

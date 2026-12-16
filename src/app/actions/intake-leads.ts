@@ -737,6 +737,7 @@ export async function linkClioMatter(leadId: string, matterId: string): Promise<
   await clearFailure(supabase, leadId, "clio_create")
 
   const auto = await runAutoIntake(leadId).catch(() => null)
+  await wakeBotFor(leadId).catch(() => false)
   revalidatePath(`/intake/${leadId}`)
   revalidatePath("/intake")
   return { ok: true, message: `Linked to Clio matter ${matter.display_number}.${autoIntakeMessage(auto)}` }
@@ -805,6 +806,7 @@ export async function changeLeadClient(leadId: string, matterRef: string): Promi
   await clearFailure(supabase, leadId, "clio_create")
 
   const auto = await runAutoIntake(leadId).catch(() => null)
+  await wakeBotFor(leadId).catch(() => false)
   revalidatePath(`/intake/${leadId}`)
   revalidatePath("/intake")
   return { ok: true, message: `Client is now ${to}, on Clio matter ${matter.display_number}.${autoIntakeMessage(auto)}` }

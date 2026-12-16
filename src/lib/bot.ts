@@ -12,6 +12,7 @@ import { checkReturningClient, growMayProceed, returningState } from "@/lib/retu
 import { followUpPlan, growDue } from "@/lib/follow-ups"
 import { advocateSettled, growUserIds } from "@/lib/grow-advocate"
 import { growState, nameDiffers } from "@/lib/grow-note"
+import { linkFromGrowMatter } from "@/lib/clio-sync"
 import { clientSetByStaff } from "@/lib/intake-steps"
 import { growContactId, growMattersSinceBooking, type GrowLead } from "@/lib/grow-sync"
 import { autoSignoff, runAutoIntake } from "@/lib/auto-intake"
@@ -692,6 +693,9 @@ async function recordJobResult(
     for (;;) {
       const { data: lead } = await admin.from("intake_leads").select("clio_matter_id").eq("id", r.lead_id).maybeSingle()
       if (!lead || lead.clio_matter_id) break
+      // Straight from the Grow matter: the automatic intake skips the Clio sync
+      // when it has nothing else to do (the Slack post already out).
+      await linkFromGrowMatter(admin, r.lead_id).catch(() => null)
       await runAutoIntake(r.lead_id).catch(() => null)
       const { data: after } = await admin.from("intake_leads").select("clio_matter_id").eq("id", r.lead_id).maybeSingle()
       if (after?.clio_matter_id || Date.now() > until) {
