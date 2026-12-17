@@ -655,6 +655,12 @@ export async function autoSignoff(leadId: string): Promise<boolean> {
   const { error } = await admin.from("intake_leads").update({ status: "done" }).eq("id", leadId)
   if (error) return false
   await logStep(admin, { lead_id: leadId, step_key: "final_signoff", state: "done", detail: { by: BY } })
+  // The last chance on this path: runAutoIntake stops at approval. A fast intake
+  // can be approved before any run came after the 3-minute contact wait, and the
+  // client was then never invited (Annie Propps, 16 Dec 2026). One approved
+  // inside the wait is picked up by retryCalendarGuests.
+  if (calendarGuestDue(s) && !safetyHold(s.steps) && !(await onSafetyHold(admin, leadId).catch(() => true)))
+    await calendarGuestStep(admin, lead).catch(() => null)
   return true
 }
 
@@ -753,13 +759,16 @@ export async function retryMatterFills(limit = 2, deadline = Date.now() + 40_000
 }
 
 /**
- * Calendar invites Make didn't confirm, tried again every hour until the
- * consult once the intake is approved too: approval doesn't wait for the
- * invite, and runAutoIntake stops at approval. Only failures marked retry by
- * calendarGuestStep, so rows written before it existed aren't picked up.
+ * Calendar invites for approved intakes, until the consult: approval doesn't
+ * wait for the invite, and runAutoIntake stops at approval. Two kinds: the ones
+ * Make didn't confirm, tried again every hour (only failures marked retry by
+ * calendarGuestStep, so rows written before it existed aren't picked up), and
+ * the ones never tried because the intake was approved first.
  * Returns how many it tried.
  */
-async function retryCalendarGuests(admin: Admin, limit = 3) {
+export async function retryCalendarGuests(db?: Admin, limit = 3) {
+  const admin = db ?? createAdminClient()
+  if (autoIntakeMode() !== "on" || !admin) return 0
   const { data: rows } = await admin
     .from("intake_steps")
     .select("lead_id, detail")
@@ -768,7 +777,8 @@ async function retryCalendarGuests(admin: Admin, limit = 3) {
     .eq("detail->>retry", "true")
     .lt("updated_at", new Date(Date.now() - RETRY_AFTER).toISOString())
     .limit(50)
-  const ids = (rows ?? []).filter((r) => (r.detail as { retry?: boolean } | null)?.retry === true).map((r) => r.lead_id)
+  const retry = (rows ?? []).filter((r) => (r.detail as { retry?: boolean } | null)?.retry === true).map((r) => r.lead_id)
+  const ids = [...(await neverInvited(admin)), ...retry]
   if (!ids.length) return 0
   const { data: leads } = await admin
     .from("intake_leads")
@@ -791,6 +801,28 @@ async function retryCalendarGuests(admin: Admin, limit = 3) {
     }
   }
   return tried
+}
+
+/** Approved, consult still ahead, and no calendar invite step of any kind on the lead. */
+async function neverInvited(admin: Admin): Promise<string[]> {
+  const { data: leads } = await admin
+    .from("intake_leads")
+    .select("id, created_at")
+    .eq("source", "acuity")
+    .eq("status", "done")
+    .gt("consult_datetime", new Date().toISOString())
+    .order("consult_datetime", { ascending: true })
+    .limit(200)
+  const ids = (leads ?? []).filter((l) => calendarGuestOn(l.created_at)).map((l) => l.id)
+  if (!ids.length) return []
+  const { data: steps, error } = await admin
+    .from("intake_steps")
+    .select("lead_id")
+    .in("lead_id", ids)
+    .in("step_key", ["calendar_guest", "calendar_guest_failed"])
+  if (error) return []
+  const tried = new Set((steps ?? []).map((x) => x.lead_id))
+  return ids.filter((id) => !tried.has(id))
 }
 
 /** A sentence for the lead page's toast after a gate opened the way. */

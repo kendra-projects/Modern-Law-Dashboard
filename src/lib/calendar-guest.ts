@@ -18,6 +18,13 @@ export function calendarGuestOn(createdAt: string) {
   return Boolean(process.env.CALENDAR_GUEST_WEBHOOK_URL?.trim() && from) && new Date(createdAt) >= new Date(from!)
 }
 
+/**
+ * The address to invite. A booking can list two ("a@x.com, b@y.com"), and
+ * Google refuses the pair as one guest (Eric Pearson, 16 Dec 2026: "Invalid
+ * attendee email" on every try). The first is the one given first in Acuity.
+ */
+const guestEmail = (email: string | null) => (email ?? "").split(/[,;\s]+/).find((x) => x.includes("@")) ?? ""
+
 type Lead = Pick<IntakeLead, "external_id" | "email" | "consult_datetime">
 
 /**
@@ -26,6 +33,8 @@ type Lead = Pick<IntakeLead, "external_id" | "email" | "consult_datetime">
  * caller tries again later.
  */
 export async function addCalendarGuest(lead: Lead): Promise<CalendarGuestAnswer> {
+  const email = guestEmail(lead.email)
+  if (!email) throw new Error("The booking has no email to invite.")
   const appt = await fetchAcuityAppointment(lead.external_id!)
   if (!appt?.calendarID) throw new Error("Couldn't read the Acuity appointment.")
   const auth = Buffer.from(`${process.env.ACUITY_USER_ID}:${process.env.ACUITY_API_KEY}`).toString("base64")
@@ -45,7 +54,7 @@ export async function addCalendarGuest(lead: Lead): Promise<CalendarGuestAnswer>
     body: JSON.stringify({
       secret: process.env.INTAKE_WEBHOOK_SECRET ?? "",
       calendar,
-      email: lead.email,
+      email,
       timeMin: new Date(at - 60_000).toISOString(),
       timeMax: new Date(at + 60_000).toISOString(),
     }),
