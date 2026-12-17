@@ -12,6 +12,7 @@ import { checkReturningClient, RETURNING } from "@/lib/returning-client"
 import { ACUITY_CONTACT_HIDDEN, hideAcuityContact } from "@/lib/acuity-hold-contact"
 import { wakeBotFor, wakeBotIfWork } from "@/lib/bot"
 import { syncPayments } from "@/lib/payments"
+import { dailyCheck } from "@/lib/daily-check"
 
 export const dynamic = "force-dynamic"
 export const maxDuration = 60
@@ -42,6 +43,11 @@ async function run(request: NextRequest) {
   if (!(await allowed(request))) return NextResponse.json({ ok: false, message: "Unauthorized." }, { status: 401 })
 
   const leadId = request.nextUrl.searchParams.get("lead")
+  // The morning check (lib/daily-check.ts): only the 8 AM cron asks for it,
+  // with CRON_SECRET, so opening the dashboard never posts it.
+  const secret = process.env.CRON_SECRET
+  const fromCron = Boolean(secret) && (request.headers.get("authorization") ?? "") === `Bearer ${secret}`
+  const digest = fromCron && request.nextUrl.searchParams.get("digest") === "1"
   try {
     if (!leadId) {
       // One system's hiccup shouldn't hide what the others found.
@@ -63,8 +69,11 @@ async function run(request: NextRequest) {
       const changed = clio.changed + slack.changed + grow.changed + auto.ran + conflict.ran + conflict.cleared + lexi + payments.noted
       // A matter linked or a check cleared can make a lead ready for the bot.
       if (clio.changed || auto.ran || conflict.cleared) await wakeBotIfWork().catch(() => false)
+      // After the sync and retries, so it lists only what is still missing.
+      const morning = digest ? await dailyCheck().catch((e) => ({ error: e instanceof Error ? e.message : "failed" })) : null
       return NextResponse.json({
         ok: true,
+        morning,
         checked: clio.checked,
         changed,
         slack,

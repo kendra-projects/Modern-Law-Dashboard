@@ -9,7 +9,7 @@
       "schedule": "0 7 * * *"
     },
     {
-      "path": "/api/intake/clio-sync",
+      "path": "/api/intake/clio-sync?digest=1",
       "schedule": "0 15 * * *"
     }
   ]
