@@ -98,17 +98,30 @@ export function nameDiffers(first: string | null, last: string | null, growName:
   return booked.first !== grow.first || booked.last !== grow.last
 }
 
+/** One letter changed, added or dropped (Susanne and Suzanne). */
+function oneLetterOff(a: string, b: string) {
+  if (a === b || Math.abs(a.length - b.length) > 1) return false
+  let i = 0
+  while (i < a.length && a[i] === b[i]) i++
+  if (a.length === b.length) return a.slice(i + 1) === b.slice(i + 1)
+  return a.length > b.length ? a.slice(i + 1) === b.slice(i) : a.slice(i) === b.slice(i + 1)
+}
+
 /**
  * Two spellings of one person: the same last name, and first names that start
- * alike (Rosanna and Rosann, Andrew and Andy). A relative on the same email or
- * phone has another first name, so isn't taken for the client.
+ * alike (Rosanna and Rosann, Andrew and Andy) or are one letter apart (Susanne
+ * and Suzanne, Reary, 17 Dec 2026; only names of 5 letters or more, so Joan and
+ * John stay two people). A relative on the same email or phone has another
+ * first name, so isn't taken for the client.
  */
 export function sameClientSpelling(first: string | null, last: string | null, otherName: string | null): boolean {
   const a = nameParts([first, last].filter(Boolean).join(" "))
   const b = nameParts(otherName)
   if (!a.first || !b.first || !a.last || a.last !== b.last) return false
   if (a.suffix && b.suffix && a.suffix !== b.suffix) return false
-  return a.first === b.first || (a.first.length >= 3 && b.first.length >= 3 && a.first.slice(0, 3) === b.first.slice(0, 3))
+  if (a.first === b.first) return true
+  if (a.first.length >= 3 && b.first.length >= 3 && a.first.slice(0, 3) === b.first.slice(0, 3)) return true
+  return Math.min(a.first.length, b.first.length) >= 5 && oneLetterOff(a.first, b.first)
 }
 
 /** Lines with a value only; blocks separated by one blank line. */
