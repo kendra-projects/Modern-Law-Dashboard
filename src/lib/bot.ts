@@ -14,7 +14,7 @@ import { advocateSettled, growUserIds } from "@/lib/grow-advocate"
 import { growState, nameDiffers } from "@/lib/grow-note"
 import { linkFromGrowMatter } from "@/lib/clio-sync"
 import { clientSetByStaff } from "@/lib/intake-steps"
-import { growContactId, growMattersSinceBooking, mediationGrowContactId, noteMadeMatter, type GrowLead } from "@/lib/grow-sync"
+import { growContactId, growMattersSinceBooking, mediationGrowContactId, mediationMattersForLead, noteMadeMatter, type GrowLead } from "@/lib/grow-sync"
 import { isMediationLead, mediationDescription, mediationNames, mediationParties, MEDIATION_PRACTICE_AREA } from "@/lib/mediation"
 import { autoSignoff, runAutoIntake } from "@/lib/auto-intake"
 import { ADVOCATE_CLIO_NAMES, isAdvocate, OFFICE_ADDRESSES } from "@/lib/intake"
@@ -218,6 +218,7 @@ const BILLING = "Billing Department"
 // A booking's Grow matter can take a few minutes to appear (LexiDesk, staff): wait before making one.
 // (15 minutes until 7 Dec 2026: the whole intake must beat a person's 9.)
 const CREATE_AFTER = 2 * 60 * 1000
+const MEDIATION_CREATE_AFTER = 20 * 60 * 1000
 // A task held back only by one of the short waits (CREATE_AFTER, CONTACT_WAIT_MS)
 // ending within this long is listed with not_before, so the bot's run waits for
 // it instead of the next wake-up or the hourly run picking it up.
@@ -435,7 +436,9 @@ async function growTask(admin: Admin, lead: IntakeLead, rows: Steps): Promise<Ex
   // (Khalaj, 23 Nov 2026: one made per booking).
   if (!matterId && lead.clio_matter_id) return null
   const mediation = isMediationLead(lead)
-  const createWait = matterId ? null : waitUntil(new Date(lead.created_at).getTime() + CREATE_AFTER)
+  // Staff make a mediation consult's opportunity under ML Mediation themselves,
+  // so the bot gives them longer before it makes one.
+  const createWait = matterId ? null : waitUntil(new Date(lead.created_at).getTime() + (mediation ? MEDIATION_CREATE_AFTER : CREATE_AFTER))
   if (createWait === undefined) return null
 
   // A returning client (lib/returning-client.ts): while staff decide whether
@@ -467,7 +470,11 @@ async function growTask(admin: Admin, lead: IntakeLead, rows: Steps): Promise<Ex
     // A mediation consult's matter is ML Mediation's, so the booker's own
     // matters say nothing: the bot reports the one it makes (made_matter_id,
     // even when the run then fails), and from then on the lead has it noted.
-    const since = mediation ? [] : await growMattersSinceBooking(lead as unknown as GrowLead).catch(() => null)
+    // For mediation: any unclaimed ML Mediation matter in intake may be the one
+    // staff made, so the bot waits for the dashboard to match it (or staff to pick).
+    const since = mediation
+      ? await mediationMattersForLead(admin, lead).catch(() => null)
+      : await growMattersSinceBooking(lead as unknown as GrowLead).catch(() => null)
     if (since === null || since.length) return null
     // A new matter needs someone assigned: Acuity's advocate, else whoever is free.
     const assignee = advocate ?? (await pickAdvocate(admin).then((p) => (p.advocate ? ADVOCATE_CLIO_NAMES[p.advocate] : null)).catch(() => null))

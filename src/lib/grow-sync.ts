@@ -108,6 +108,38 @@ export async function mediationGrowContactId(): Promise<string | null> {
   return named.length === 1 ? String(named[0].id) : null
 }
 
+/**
+ * The ML Mediation Grow matters this mediation consult could be on: still in
+ * intake, made from three days before the booking on (staff make it at the
+ * intake call, usually before booking), and not already the noted matter of
+ * another booking that's still on. Null when Grow has no ML Mediation contact.
+ */
+export async function mediationMattersForLead(admin: Admin, lead: Pick<GrowLead, "id" | "created_at">): Promise<GrowMatter[] | null> {
+  const contact = await mediationGrowContactId()
+  if (!contact) return null
+  const since = new Date(new Date(lead.created_at).getTime() - 3 * DAY)
+  const open = (await mattersCreatedSince(since)).filter(
+    (m) => m.client && String(m.client.id) === contact && (m.status_category ?? "intake").toLowerCase() === "intake"
+  )
+  if (!open.length) return []
+  const { data: noted } = await admin
+    .from("intake_steps")
+    .select("lead_id, detail")
+    .eq("step_key", "grow_note")
+    .neq("lead_id", lead.id)
+    .in("detail->>matter_id", open.map((m) => String(m.id)))
+  const others = Array.from(new Set((noted ?? []).map((n) => n.lead_id)))
+  // A canceled booking's matter is free again (the consult may have been rebooked).
+  const { data: live } = others.length
+    ? await admin.from("intake_leads").select("id").in("id", others).neq("status", "canceled")
+    : { data: [] as { id: string }[] }
+  const liveIds = new Set((live ?? []).map((l) => l.id))
+  const taken = new Set(
+    (noted ?? []).filter((n) => liveIds.has(n.lead_id)).map((n) => String((n.detail as { matter_id?: string | number } | null)?.matter_id ?? ""))
+  )
+  return open.filter((m) => !taken.has(String(m.id)))
+}
+
 /** The client's Grow contact (same email or phone), when exactly one fits; null otherwise. */
 export async function growContactId(lead: GrowLead): Promise<string | null> {
   const ids = Array.from(await contactIds(lead))
@@ -149,7 +181,11 @@ async function growMatterForUlid(lead: GrowLead, ulid: string): Promise<GrowMatt
   const at = ulidTime(ulid)
   if (at == null || at > Date.now() + DAY) return null
   const [matters, ids] = await Promise.all([mattersCreatedSince(new Date(at - 2 * ULID_MATCH_MS)), contactIds(lead)])
-  return matchGrowUlid(ulid, matters, clientsMatters(lead, matters, ids))
+  // A mediation consult's matter is ML Mediation's, not either person's.
+  const mine = isMediationLead(lead)
+    ? matters.filter((m) => (m.client?.full_name ?? "").trim().toLowerCase() === MEDIATION_CLIENT.toLowerCase())
+    : clientsMatters(lead, matters, ids)
+  return matchGrowUlid(ulid, matters, mine)
 }
 
 function pickMatter(lead: GrowLead, matters: GrowMatter[], ids: Set<string | number>) {
@@ -300,6 +336,7 @@ export async function syncGrowNotes(leads: GrowLead[], opts: { matchLimit?: numb
   const context = await noteContext(admin, leads.filter((l) => growNotesApply(l.created_at)))
   const changed = new Set<string>()
   const toMatch: GrowLead[] = []
+  const toMatchMediation: GrowLead[] = []
 
   for (const lead of leads) {
     if (lead.status === "stopped" || lead.status === "failed" || !growNotesApply(lead.created_at)) continue
@@ -317,9 +354,10 @@ export async function syncGrowNotes(leads: GrowLead[], opts: { matchLimit?: numb
         }
       } else if (!st.noted) {
         // A mediation consult's matter is under ML Mediation, not either person:
-        // it is noted when the bot reports the matter it made (noteMadeMatter),
-        // or staff pick it on the lead page.
-        if ((lead.email || lead.phone) && !isMediationLead(lead)) toMatch.push(lead)
+        // matched among ML Mediation's open matters (staff make it at the intake
+        // call), or noted when the bot reports the one it made (noteMadeMatter).
+        if (isMediationLead(lead)) toMatchMediation.push(lead)
+        else if (lead.email || lead.phone) toMatch.push(lead)
       } else if (
         lead.consult_datetime &&
         st.lastDatetime &&
@@ -366,6 +404,34 @@ export async function syncGrowNotes(leads: GrowLead[], opts: { matchLimit?: numb
             changed.add(lead.id)
           }
         }
+      }
+    } catch (e) {
+      await setStep(admin, lead.id, "grow_note_failed", "failed", {}, e instanceof Error ? e.message : "Clio Grow didn't take the note.")
+      changed.add(lead.id)
+    }
+  }
+
+  // Mediation: the one unclaimed ML Mediation matter is this consult's; with
+  // several, staff pick on the lead page (Kendra, 18 Dec 2026: staff create the
+  // opportunity under ML Mediation themselves).
+  for (const lead of toMatchMediation.slice(0, opts.matchLimit ?? MATCH_PER_RUN)) {
+    try {
+      const open = await mediationMattersForLead(admin, lead)
+      if (open === null) continue
+      const before = growState((steps ?? []).filter((s) => s.lead_id === lead.id)).match
+      if (open.length === 1) {
+        await writeNote(admin, lead, "booked", String(open[0].id), context, { matter_name: candidate(open[0]).name, client_name: MEDIATION_CLIENT })
+        changed.add(lead.id)
+      } else if (open.length > 1) {
+        const candidates = open.map(candidate)
+        const same = before && before.result === "several" && before.candidates.map((c) => c.id).join() === candidates.map((c) => c.id).join()
+        if (!same) {
+          await setStep(admin, lead.id, "grow_match", "awaiting_human", { result: "several", candidates })
+          changed.add(lead.id)
+        }
+      } else if (before) {
+        await clearStep(admin, lead.id, "grow_match")
+        changed.add(lead.id)
       }
     } catch (e) {
       await setStep(admin, lead.id, "grow_note_failed", "failed", {}, e instanceof Error ? e.message : "Clio Grow didn't take the note.")
