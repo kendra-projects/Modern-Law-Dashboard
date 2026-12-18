@@ -9,22 +9,21 @@
  */
 // Mandie (Mandie Alean) left the team on 16 Nov 2026: leads still assigned to her
 // read as unassigned, so they wait for a current advocate. Erick (Erick Garcia)
-// left in December 2026: the same.
-export const ADVOCATES = ["Shane", "Mia", "Linda", "Harsha", "Isack", "Kendra"] as const
+// left in December 2026, and Shane (Shane Harper) on 18 Dec 2026: the same.
+export const ADVOCATES = ["Mia", "Linda", "Harsha", "Isack", "Kendra"] as const
 
 /**
  * The intake advocates the automatic free pick chooses from. Kendra also
  * acts as the advocate on consults she handles (the Grow matter is assigned to
  * her and she names herself in Slack), but only when Grow or staff say so.
  */
-export const PICK_ADVOCATES = ["Shane", "Mia", "Linda", "Harsha", "Isack"] as const
+export const PICK_ADVOCATES = ["Mia", "Linda", "Harsha", "Isack"] as const
 
 /** One of the advocates (Acuity's "Client" and "Other" are not). */
 export const isAdvocate = (name: string | null | undefined) => Boolean(name && (ADVOCATES as readonly string[]).includes(name))
 
 /** Each advocate's Clio user (the client portal needs the firm-user record). */
 export const ADVOCATE_CLIO_NAMES: Record<string, string> = {
-  Shane: "Shane Harper",
   Mia: "Mia Damon",
   Linda: "Linda Diamond",
   Harsha: "Harsha Kosuru",
