@@ -20,13 +20,13 @@ const OUTCOMES: Record<BotKind, BotOutcome[]> = {
 /** The intake bot reports one lead: { lead_id, kind, outcome, note, sig? }. */
 export async function POST(request: NextRequest) {
   if (!botAllowed(request)) return NextResponse.json({ ok: false, message: "Unauthorized." }, { status: 401 })
-  const body = (await request.json().catch(() => null)) as { lead_id?: string; kind?: string; outcome?: string; note?: string; sig?: string } | null
+  const body = (await request.json().catch(() => null)) as { lead_id?: string; kind?: string; outcome?: string; note?: string; sig?: string; made_matter_id?: string } | null
   const kind = body?.kind as BotKind | undefined
   if (!body?.lead_id || !kind || !(kind in OUTCOMES) || !OUTCOMES[kind].includes(body.outcome as BotOutcome)) {
     return NextResponse.json({ ok: false, message: "Expected lead_id, kind (lexi|text|grow|portal) and a matching outcome." }, { status: 400 })
   }
   try {
-    const r = await recordBotResult({ lead_id: body.lead_id, kind, outcome: body.outcome as BotOutcome, note: body.note ?? null, sig: body.sig ?? null })
+    const r = await recordBotResult({ lead_id: body.lead_id, kind, outcome: body.outcome as BotOutcome, note: body.note ?? null, sig: body.sig ?? null, made_matter_id: body.made_matter_id ? String(body.made_matter_id) : null })
     revalidatePath(`/intake/${body.lead_id}`)
     if (r.approved) revalidatePath("/intake")
     return NextResponse.json({ ok: true, ...r })

@@ -13,6 +13,7 @@ import { advocateSettled } from "@/lib/grow-advocate"
 import { growState, nameDiffers } from "@/lib/grow-note"
 import { clientSetByStaff } from "@/lib/intake-steps"
 import { mediationHeld } from "@/lib/mediation-hold"
+import { isMediationLead } from "@/lib/mediation"
 import { safetyHold } from "@/lib/safety-hold"
 import { slackEscape } from "@/lib/consult-post"
 import { postToChannel, slackConfigured } from "@/lib/slack"
@@ -64,14 +65,16 @@ export async function dailyCheck(): Promise<{ checked: number; flagged: number; 
     }
     if (lead.status === "stopped") continue
     const grow = growState(steps).noted
+    const mediation = isMediationLead(lead)
     const nameIssue =
-      grow && !clientSetByStaff(steps) && nameDiffers(lead.client_first, lead.client_last, grow.clientName)
+      grow && !mediation && !clientSetByStaff(steps) && nameDiffers(lead.client_first, lead.client_last, grow.clientName)
         ? `Grow spells it "${grow.clientName}"`
         : null
     const missing = missingSteps(lead, steps, {
       calendar: calendarGuestOn(lead.created_at),
       nameIssue,
       advocateReady: advocateSettled(steps),
+      mediation,
     })
     if (missing.length) gaps.push(`• ${link(lead)}, ${when(lead.consult_datetime!)}\n${missing.map((m) => `      ◦ ${slackEscape(m)}`).join("\n")}`)
   }

@@ -7,6 +7,7 @@ import { runAutoIntake } from "@/lib/auto-intake"
 import { wakeBotFor } from "@/lib/bot"
 import { emailConflict } from "@/lib/conflict-email"
 import { logStep } from "@/lib/intake-step-log"
+import { isMediationLead, mediationParties } from "@/lib/mediation"
 import { createAdminClient } from "@/lib/supabase/admin"
 import type { IntakeLead, IntakeStep } from "@/types/database"
 
@@ -90,9 +91,31 @@ type Lead = Pick<
   | "consulting_attorney"
   | "county"
   | "matter_type"
+  | "raw_payload"
 >
 const LEAD_COLUMNS =
-  "id, source, created_at, status, client_first, client_last, email, phone, opposing_party_name, conflict_status, clio_client_contact_id, clio_op_contact_id, clio_matter_id, consult_datetime, consult_type, consulting_attorney, county, matter_type"
+  "id, source, created_at, status, client_first, client_last, email, phone, opposing_party_name, conflict_status, clio_client_contact_id, clio_op_contact_id, clio_matter_id, consult_datetime, consult_type, consulting_attorney, county, matter_type, raw_payload"
+
+/**
+ * Who is searched. A mediation consult (lib/mediation.ts) has two people and no
+ * client of the firm: the first person is searched as the "client" side and the
+ * second as the "opposing" side, each with their own email and phone, and the
+ * ML Mediation contact is nobody's own record.
+ */
+function searchedAs(lead: Lead): Lead {
+  if (!isMediationLead(lead)) return lead
+  const [a, b] = mediationParties(lead)
+  return {
+    ...lead,
+    client_first: a?.first ?? lead.client_first,
+    client_last: a?.last ?? null,
+    email: a?.email ?? null,
+    phone: a?.phone ?? null,
+    opposing_party_name: b?.name ?? null,
+    clio_client_contact_id: null,
+    clio_op_contact_id: null,
+  }
+}
 
 type Admin = NonNullable<ReturnType<typeof createAdminClient>>
 type Contact = { id: number; name: string; primary_email_address?: string | null; primary_phone_number?: string | null }
@@ -155,7 +178,9 @@ async function growMatches(name: string): Promise<GrowContact[]> {
 }
 
 /** Search Clio Manage and Grow for one lead. Reads only. Throws when Clio Manage can't be searched. */
-export async function searchConflicts(lead: Lead): Promise<ConflictSearch> {
+export async function searchConflicts(booked: Lead): Promise<ConflictSearch> {
+  const mediation = isMediationLead(booked)
+  const lead = searchedAs(booked)
   const client = fullName(lead)
   const opposingName = lead.opposing_party_name?.trim() || null
   const opposing = usableName(opposingName) ? opposingName : null
@@ -269,6 +294,17 @@ export async function searchConflicts(lead: Lead): Promise<ConflictSearch> {
     }
   }
 
+  // A mediator can't take on someone the firm already knows: for a mediation
+  // consult every tie either person has to the firm (a client, an opposing
+  // party, anything in Grow) is flagged for a person to look at. Only a record
+  // with no tie besides this consult's own matter is theirs.
+  if (mediation)
+    for (const h of hits) {
+      for (const role of h.roles) role.flag = true
+      h.flag = h.roles.length > 0
+      h.self = !h.flag && h.self
+    }
+
   // Flagged first, then other people with the name, then the lead's own records.
   hits.sort((a, b) => Number(b.flag) - Number(a.flag) || Number(a.self) - Number(b.self))
   return {
@@ -292,8 +328,9 @@ export async function searchConflicts(lead: Lead): Promise<ConflictSearch> {
 
 /** The saved search, when it still fits the lead as it is now. */
 /** The saved search was run for this lead as it is now (same names and Clio records, within 12 hours). */
-export function fresh(saved: ConflictSearch | null, lead: Lead) {
+export function fresh(saved: ConflictSearch | null, booked: Lead) {
   if (!saved) return false
+  const lead = searchedAs(booked)
   return (
     saved.client === fullName(lead) &&
     saved.opposing === (usableName(lead.opposing_party_name) ? lead.opposing_party_name?.trim() ?? null : null) &&

@@ -18,7 +18,7 @@ import { autoIntakeMessage, autoSignoff, runAutoIntake } from "@/lib/auto-intake
 import { wakeBotFor } from "@/lib/bot"
 import { CONFLICT_SEARCH, runConflictSearch, type ConflictSearch } from "@/lib/conflict-search"
 import { conflictSearchLine } from "@/lib/intake-steps"
-import { isMediationType, mediationLeads } from "@/lib/mediation-hold"
+import { mediationLeads } from "@/lib/mediation-hold"
 import { holdEmail, onSafetyHold, SAFETY_HOLD, SAFETY_HOLD_MESSAGE } from "@/lib/safety-hold"
 import { hideAcuityContact, restoreAcuityContact } from "@/lib/acuity-hold-contact"
 import { createAdminClient } from "@/lib/supabase/admin"
@@ -957,7 +957,7 @@ export async function startIntakeFromAppointment(acuityId: string): Promise<Acti
   if (!made.id) return { ok: false, message: made.error ?? "Couldn't create the lead." }
   revalidatePath("/intake/appointments")
   revalidatePath("/intake")
-  return { ok: true, message: isMediationType(appt.type) ? "Added to the queue, on hold: mediation consults have their own process." : "Intake started." }
+  return { ok: true, message: "Intake started." }
 }
 
 /**

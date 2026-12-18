@@ -32,6 +32,7 @@ import { INITIAL_CONSULTS_CHANNEL, messageText, postToChannel, slackConfigured, 
 import { syncSlackPosts } from "@/lib/slack-sync"
 import { contactWaitOver, onSafetyHold, safetyHold } from "@/lib/safety-hold"
 import { checkReturningClient, growMayProceed, returningState } from "@/lib/returning-client"
+import { isMediationLead } from "@/lib/mediation"
 import { createAdminClient } from "@/lib/supabase/admin"
 import type { IntakeLead, IntakeStep } from "@/types/database"
 
@@ -129,14 +130,17 @@ async function load(admin: Admin, leadId: string): Promise<State | null> {
   if (!lead) return null
   const rows = (steps ?? []) as Steps
   const done = (key: string) => rows.some((s) => s.step_key === key && s.state === "done")
+  // A mediation consult never gets a portal invite or a text (lib/mediation.ts):
+  // neither is waited for, sent, or needed to sign off.
+  const mediation = isMediationLead(lead)
   return {
     lead,
     steps: rows,
-    portal: Boolean(lead.clio_portal_id) || done("clio_portal_sent") || done("clio_client_portal"),
+    portal: mediation || Boolean(lead.clio_portal_id) || done("clio_portal_sent") || done("clio_client_portal"),
     slack: done("slack_posted"),
     // Follow-ups live in the Grow checklist unless CLIO_FOLLOWUP_TASKS=on.
     tasks: done("clio_tasks") || !manageFollowUpsOn(),
-    text: done("clio_text_sent"),
+    text: mediation || done("clio_text_sent"),
     lexi: done("lexi_followups"),
   }
 }
@@ -205,6 +209,8 @@ function acuityFormDue(s: State) {
 /** The client still has to be checked as a guest on the consult's calendar event (once per lead). */
 function calendarGuestDue(s: State) {
   return (
+    // Never for a mediation consult: Acuity's confirmation is all either person gets.
+    !isMediationLead(s.lead) &&
     calendarGuestOn(s.lead.created_at) &&
     s.lead.conflict_status === "clear" &&
     contactWaitOver(s.lead.created_at) &&
@@ -350,8 +356,10 @@ async function work(admin: Admin, s: State, mode: "log" | "on"): Promise<AutoInt
   // can split one client into two spellings. Nothing goes to the client or the
   // team under a name that might be wrong.
   const grow = growState(s.steps).noted
+  const mediation = isMediationLead(lead)
+  // A mediation consult's Grow client is ML Mediation, never either person's name.
   const nameIssue =
-    grow && !clientSetByStaff(s.steps) && nameDiffers(lead.client_first, lead.client_last, grow.clientName)
+    grow && !mediation && !clientSetByStaff(s.steps) && nameDiffers(lead.client_first, lead.client_last, grow.clientName)
       ? `Clio Grow spells the name "${grow.clientName}"`
       : null
 
@@ -387,7 +395,10 @@ async function work(admin: Admin, s: State, mode: "log" | "on"): Promise<AutoInt
   let matterId = lead.clio_matter_id
   let contactId = lead.clio_client_contact_id
   let matterComing = false
-  if (!matterId) {
+  if (!matterId && mediation) {
+    // Only from the Grow matter under ML Mediation: never a contact or matter for either person.
+    waiting.push("Clio matter: waiting for the ML Mediation matter pushed from Clio Grow (Convert to Clio Manage)")
+  } else if (!matterId) {
     if (!clioAutoMatter()) waiting.push("Clio matter: waiting for the matter pushed from Clio Grow (Convert to Clio Manage)")
     else if (backingOff(s, "clio_create")) waiting.push("Clio matter: tries again an hour after the last error")
     else if (!(await clioStatus()).connected) waiting.push("Clio matter: Clio is not connected")

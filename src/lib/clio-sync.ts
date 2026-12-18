@@ -5,6 +5,7 @@ import { contactMatters, findClioContact, matterTaskNames, matterWithClient, sam
 import { FOLLOW_UPS } from "@/lib/follow-ups"
 import { growFetch, growStatus } from "@/lib/grow"
 import { nameDiffers, sameClientSpelling } from "@/lib/grow-note"
+import { isMediationLead, MEDIATION_CLIO_CONTACT_ID } from "@/lib/mediation"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { clearFailure, logStep } from "@/lib/intake-step-log"
 import type { IntakeLead } from "@/types/database"
@@ -38,10 +39,11 @@ type Admin = NonNullable<ReturnType<typeof createAdminClient>>
 export async function linkFromGrowMatter(admin: Admin, leadId: string): Promise<{ matterId: string; contactId: string } | null> {
   const { data: lead } = await admin
     .from("intake_leads")
-    .select("id, client_first, client_last, status, created_at, clio_client_contact_id, clio_matter_id")
+    .select("id, client_first, client_last, status, created_at, clio_client_contact_id, clio_matter_id, raw_payload")
     .eq("id", leadId)
     .maybeSingle()
   if (!lead || lead.clio_matter_id) return null
+  const mediation = isMediationLead(lead)
   const { data: note } = await admin
     .from("intake_steps")
     .select("detail")
@@ -59,7 +61,10 @@ export async function linkFromGrowMatter(admin: Admin, leadId: string): Promise<
   if (!matter || !client || matter.status === "Closed") return null
   // One from well before the booking is a returning client's earlier case: staff decide.
   if (new Date(matter.created_at).getTime() < new Date(lead.created_at).getTime() - 3 * DAY) return null
-  const differs = nameDiffers(lead.client_first, lead.client_last, client.name)
+  // A mediation consult's matter is ML Mediation's (lib/mediation.ts): that is
+  // the client to find, and the lead keeps both people's names.
+  if (mediation && client.id !== MEDIATION_CLIO_CONTACT_ID) return null
+  const differs = !mediation && nameDiffers(lead.client_first, lead.client_last, client.name)
   if (differs && !sameClientSpelling(lead.client_first, lead.client_last, client.name)) return null
 
   const split = splitName(client.name)
@@ -112,6 +117,11 @@ export async function syncLeadFromClio(lead: Lead): Promise<string[]> {
 
   let contactId = lead.clio_client_contact_id
   let matterId = lead.clio_matter_id
+  // A mediation consult is linked only through its Grow matter: the client is
+  // ML Mediation, so neither person's contact or matters are looked for, and
+  // there is no portal to find.
+  const { data: payload } = await admin.from("intake_leads").select("raw_payload").eq("id", lead.id).maybeSingle()
+  const mediation = isMediationLead(payload)
   // The matter Grow converted to comes first; the search by name below is for
   // matters made straight in Clio. Grow not answering leaves it to the search.
   if (!matterId) {
@@ -122,7 +132,7 @@ export async function syncLeadFromClio(lead: Lead): Promise<string[]> {
       changes.push("matter")
     }
   }
-  if (!contactId) {
+  if (!contactId && !mediation) {
     const { contact } = await findClioContact(lead)
     if (contact) {
       contactId = String(contact.id)
@@ -132,7 +142,7 @@ export async function syncLeadFromClio(lead: Lead): Promise<string[]> {
     }
   }
 
-  if (!matterId && contactId) {
+  if (!matterId && contactId && !mediation) {
     // The consult's matter is one opened for this person around or after the
     // booking. Only link when exactly one fits; otherwise staff pick it with the
     // Link button on the lead page, which shows every matter.
@@ -172,7 +182,7 @@ export async function syncLeadFromClio(lead: Lead): Promise<string[]> {
     }
   }
 
-  if (matterId && contactId && !lead.clio_portal_id) {
+  if (matterId && contactId && !lead.clio_portal_id && !mediation) {
     const fields = encodeURIComponent("id,memberships{member}")
     const res = await clioFetch<{ data: Conversation[] }>(
       `/api/v4/conversations?for_user=true&matter_id=${matterId}&fields=${fields}&limit=50`

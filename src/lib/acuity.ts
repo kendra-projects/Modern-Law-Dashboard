@@ -2,7 +2,6 @@ import "server-only"
 
 import { isAdvocate } from "@/lib/intake"
 import { holdEmail } from "@/lib/safety-hold"
-import { holdMediation } from "@/lib/mediation-hold"
 import { createAdminClient } from "@/lib/supabase/admin"
 import type { Json } from "@/types/database"
 import {
@@ -190,9 +189,6 @@ export async function enrichLeadFromAcuity(
   if (!a) return false
   const admin = createAdminClient()
   if (!admin) return false
-
-  // A mediation consult has its own process: stop the lead before anything runs on it.
-  await holdMediation(admin, leadId, a.type)
 
   const { patch, extras } = mapAppointmentToLead(a)
   // A reschedule keeps the advocate staff or the automation picked: the form

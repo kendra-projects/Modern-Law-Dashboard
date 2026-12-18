@@ -4,6 +4,7 @@ import type { SupabaseClient } from "@supabase/supabase-js"
 import { clioFetch } from "@/lib/clio"
 import { findClioContact } from "@/lib/clio-intake"
 import { logStep } from "@/lib/intake-step-log"
+import { isMediationLead } from "@/lib/mediation"
 import type { Database, IntakeLead, IntakeStep } from "@/types/database"
 
 // A returning client: someone who already has an open or pending matter in
@@ -110,6 +111,12 @@ export function earlierOpenMatters(list: Matter[], lead: Lead): OpenMatter[] {
 export async function checkReturningClient(db: Db, lead: Lead, steps: Pick<IntakeStep, "step_key" | "state" | "detail">[]): Promise<ReturningState> {
   const now = returningState(steps)
   if (now !== "unchecked") return now
+  // A mediation consult's client is ML Mediation, not either person: nobody is returning.
+  const { data: row } = await db.from("intake_leads").select("raw_payload").eq("id", lead.id).maybeSingle()
+  if (isMediationLead(row)) {
+    await logStep(db, { lead_id: lead.id, step_key: RETURNING, state: "done", detail: { decision: "none", by: "Automatic", at: new Date().toISOString(), mediation: true } })
+    return "none"
+  }
   const contactId = lead.clio_client_contact_id ?? (await findClioContact(lead)).contact?.id ?? null
   // No Clio contact for this client: nobody to have an earlier matter.
   const matters = contactId ? await openMattersBefore(contactId, lead) : []

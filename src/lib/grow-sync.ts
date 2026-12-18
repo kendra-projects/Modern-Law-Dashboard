@@ -7,6 +7,7 @@ import { growNote, growState, nameDiffers, type GrowCandidate, type GrowNoteKind
 import { createAdminClient } from "@/lib/supabase/admin"
 import type { IntakeLead, IntakeStep, Json } from "@/types/database"
 import { OFFICE_ADDRESSES } from "@/lib/intake"
+import { isMediationLead, MEDIATION_CLIENT, MEDIATION_CLIO_CONTACT_ID } from "@/lib/mediation"
 
 // Adds the booking note to the client's Clio Grow matter on its own: when the
 // booking comes in, when a lead's page opens, and with the open-leads sync.
@@ -89,6 +90,22 @@ async function contactIds(lead: GrowLead): Promise<Set<string | number>> {
     }
   }
   return ids
+}
+
+/**
+ * The ML Mediation contact in Grow, the client on every mediation consult's
+ * matter (lib/mediation.ts): the one Clio Manage knows as that contact, or the
+ * only one by that name. Null when Grow has neither: the bot then makes nothing.
+ */
+export async function mediationGrowContactId(): Promise<string | null> {
+  const res = await growFetch<{ data?: { id: string | number; name?: string | null; clio_id?: number | null }[] }>(
+    `/contacts?query=${encodeURIComponent(MEDIATION_CLIENT)}`
+  )
+  const all = res.data ?? []
+  const linked = all.find((c) => Number(c.clio_id) === MEDIATION_CLIO_CONTACT_ID)
+  if (linked) return String(linked.id)
+  const named = all.filter((c) => (c.name ?? "").trim().toLowerCase() === MEDIATION_CLIENT.toLowerCase())
+  return named.length === 1 ? String(named[0].id) : null
 }
 
 /** The client's Grow contact (same email or phone), when exactly one fits; null otherwise. */
@@ -299,7 +316,10 @@ export async function syncGrowNotes(leads: GrowLead[], opts: { matchLimit?: numb
           changed.add(lead.id)
         }
       } else if (!st.noted) {
-        if (lead.email || lead.phone) toMatch.push(lead)
+        // A mediation consult's matter is under ML Mediation, not either person:
+        // it is noted when the bot reports the matter it made (noteMadeMatter),
+        // or staff pick it on the lead page.
+        if ((lead.email || lead.phone) && !isMediationLead(lead)) toMatch.push(lead)
       } else if (
         lead.consult_datetime &&
         st.lastDatetime &&
@@ -320,7 +340,7 @@ export async function syncGrowNotes(leads: GrowLead[], opts: { matchLimit?: numb
             s.state === "skipped" &&
             String((s.detail as { matter_id?: string } | null)?.matter_id ?? "") === st.noted?.matterId)
       )
-      const nameOff = Boolean(st.noted) && nameDiffers(lead.client_first, lead.client_last, st.noted!.clientName)
+      const nameOff = Boolean(st.noted) && !isMediationLead(lead) && nameDiffers(lead.client_first, lead.client_last, st.noted!.clientName)
       if (st.noted && lead.status !== "canceled" && lead.status !== "done" && (goneSign || nameOff)) {
         let gone = false as boolean
         const matter = await growFetch<{ data: GrowMatter }>(`/matters/${st.noted.matterId}`)
@@ -331,7 +351,7 @@ export async function syncGrowNotes(leads: GrowLead[], opts: { matchLimit?: numb
           })
         if (gone) {
           for (const key of ["grow_note", "grow_note_rescheduled", "grow_note_canceled", "grow_match"]) await clearStep(admin, lead.id, key)
-          if (lead.email || lead.phone) toMatch.push(lead)
+          if ((lead.email || lead.phone) && !isMediationLead(lead)) toMatch.push(lead)
           changed.add(lead.id)
           continue
         }
@@ -381,6 +401,30 @@ export async function syncGrowNotes(leads: GrowLead[], opts: { matchLimit?: numb
     }
   }
   return Array.from(changed)
+}
+
+/**
+ * The Grow matter the bot just made for a mediation consult: add the booking
+ * note to it, which is how the lead knows its matter from then on. Nothing
+ * when the lead already has its matter noted.
+ */
+export async function noteMadeMatter(leadId: string, matterId: string): Promise<boolean> {
+  const admin = createAdminClient()
+  if (!admin || !matterId) return false
+  const { data } = await admin.from("intake_leads").select(GROW_LEAD_COLUMNS).eq("id", leadId).maybeSingle()
+  const lead = data as unknown as GrowLead | null
+  if (!lead || !isMediationLead(lead)) return false
+  const { data: steps } = await admin.from("intake_steps").select("step_key, state, detail, error, created_at, updated_at").eq("lead_id", leadId).like("step_key", "grow_%")
+  if (growState((steps ?? []) as unknown as Parameters<typeof growState>[0]).noted) return false
+  try {
+    const context = await noteContext(admin, [lead])
+    await writeNote(admin, lead, "booked", matterId, context, { matter_name: MEDIATION_CLIENT, client_name: MEDIATION_CLIENT, made_by_bot: true })
+  } catch (e) {
+    // The note didn't go on, but the lead still has to know its matter.
+    await setStep(admin, leadId, "grow_note", "done", { action: "auto", matter_id: matterId, note_id: null, datetime: lead.consult_datetime, client_name: MEDIATION_CLIENT, made_by_bot: true })
+    await setStep(admin, leadId, "grow_note_failed", "failed", {}, e instanceof Error ? e.message : "Clio Grow didn't take the note.")
+  }
+  return true
 }
 
 /** One lead: when its booking comes in, or its page opens. */

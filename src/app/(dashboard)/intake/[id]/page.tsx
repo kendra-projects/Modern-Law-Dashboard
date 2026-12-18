@@ -29,6 +29,7 @@ import { CONFLICT_EMAIL, conflictEmailTo } from "@/lib/conflict-email"
 import { botHandles, botModeFor, type BotKind } from "@/lib/bot"
 import type { IntakeStep } from "@/types/database"
 import { mediationHeld } from "@/lib/mediation-hold"
+import { isMediationLead, mediationBookingProblem, mediationNames, mediationParties } from "@/lib/mediation"
 import { safetyHold, SAFETY_HOLD_MESSAGE } from "@/lib/safety-hold"
 import { SafetyHoldCard } from "@/components/intake/safety-hold-card"
 import { ConsultPlaceForm } from "@/components/intake/consult-place-form"
@@ -82,6 +83,8 @@ export default async function IntakeDetailPage({
   const allSteps = (steps ?? []) as IntakeStep[]
   const hold = safetyHold(allSteps)
   const mediation = lead.status === "stopped" && mediationHeld(allSteps)
+  const mediationConsult = isMediationLead(lead)
+  const mediationProblem = mediationConsult ? mediationBookingProblem(lead) : null
   const returning = returningState(allSteps) === "waiting" ? returningDetail(allSteps)?.matters ?? [] : []
 
   // Who did a step and when: a person, or "Clio" when the sync found the work
@@ -478,7 +481,8 @@ export default async function IntakeDetailPage({
   ]
 
   let currentSet = false
-  const workspace: WorkspaceStep[] = raw.map(({ ok, ...s }) => {
+  // A mediation consult never gets a portal invite or a text (lib/mediation.ts).
+  const workspace: WorkspaceStep[] = raw.filter((s) => !(mediationConsult && (s.key === "portal" || s.key === "text"))).map(({ ok, ...s }) => {
     let state: StepState
     if (ok === true) state = "done"
     else if (ok === "failed") state = "failed"
@@ -529,7 +533,15 @@ export default async function IntakeDetailPage({
         status={mediation ? "mediation: on hold" : lead.status.replace(/_/g, " ")}
         facts={facts}
         steps={workspace}
-        note={mediation ? "Mediation consult: on hold. Mediation has its own process, so nothing automated runs for this lead." : halted ? `This lead is ${lead.status}. Nothing further will run for it.` : undefined}
+        note={
+          mediation
+            ? "Mediation consult: on hold. Mediation has its own process, so nothing automated runs for this lead."
+            : halted
+              ? `This lead is ${lead.status}. Nothing further will run for it.`
+              : mediationConsult
+                ? `Mediation consult for ${mediationNames(mediationParties(lead))}. The client in Clio is ML Mediation. Neither person gets a portal invite, a text or a calendar invite: Acuity's confirmation is all they get.${mediationProblem ? ` ${mediationProblem}` : ""}`
+                : undefined
+        }
         activity={activity}
         initialStep={searchParams.step}
       />

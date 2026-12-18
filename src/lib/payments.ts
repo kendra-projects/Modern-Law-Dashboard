@@ -219,10 +219,9 @@ export async function syncPayments(): Promise<{ noted: number; asked: number }> 
   }
 
   if (!slackConfigured()) return out
-  // A mediation consult's payment isn't asked about: nothing is done with those yet (lib/mediation-hold.ts).
+  // A payment for a mediation consult held before its process existed isn't asked about (lib/mediation-hold.ts).
   const mediation = leads.filter((l) => l.status === "stopped" && isMediationType(l.type)).map((l) => ({ ...l, status: "received" as const }))
   const forMediation = (p: Saved) => {
-    if (isMediationType(p.description)) return true
     const m = matchPayment(asPayment(p), mediation, taken)
     return Boolean(m && m.how !== "booking")
   }

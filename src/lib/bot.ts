@@ -14,7 +14,8 @@ import { advocateSettled, growUserIds } from "@/lib/grow-advocate"
 import { growState, nameDiffers } from "@/lib/grow-note"
 import { linkFromGrowMatter } from "@/lib/clio-sync"
 import { clientSetByStaff } from "@/lib/intake-steps"
-import { growContactId, growMattersSinceBooking, type GrowLead } from "@/lib/grow-sync"
+import { growContactId, growMattersSinceBooking, mediationGrowContactId, noteMadeMatter, type GrowLead } from "@/lib/grow-sync"
+import { isMediationLead, mediationDescription, mediationNames, mediationParties, MEDIATION_PRACTICE_AREA } from "@/lib/mediation"
 import { autoSignoff, runAutoIntake } from "@/lib/auto-intake"
 import { ADVOCATE_CLIO_NAMES, isAdvocate, OFFICE_ADDRESSES } from "@/lib/intake"
 import { logStep } from "@/lib/intake-step-log"
@@ -277,12 +278,28 @@ async function tasksFor(admin: Admin, leads: IntakeLead[]): Promise<BotTask[]> {
       (consult == null || consult > Date.now() - LEXI_WINDOW) &&
       (lead.phone || lead.email)
     ) {
-      out.push({ kind: "lexi", lead_id: lead.id, client, phone: lead.phone, email: lead.email, dry: botModeFor("lexi") === "dry" })
+      // A mediation booking holds both people's numbers: LexiDesk is looked up by the first person's.
+      const first = isMediationLead(lead) ? mediationParties(lead)[0] : null
+      const phone = first ? first.phone : lead.phone
+      const email = first ? first.email : lead.email
+      if (phone || email) out.push({ kind: "lexi", lead_id: lead.id, client, phone, email, dry: botModeFor("lexi") === "dry" })
     }
 
     // A safety hold (lib/safety-hold.ts): pausing Lexi above stops contact, so it
     // still runs; the text, the Grow card and the portal don't.
     if (safetyHold(rows)) continue
+    // A mediation consult (lib/mediation.ts): only the Grow matter. No text and
+    // no portal ever; neither person is a returning client or a same-day repeat
+    // of anyone (the client is ML Mediation).
+    if (isMediationLead(lead)) {
+      const ahead = consult != null && consult > Date.now()
+      const late = consult != null && !ahead && consult > Date.now() - GROW_LATE_WINDOW && !lead.clio_matter_id && lead.conflict_status === "clear" && Boolean(growState(rows).noted?.matterId)
+      if (inRange(lead, "grow") && (ahead || late) && lead.conflict_status !== "conflict") {
+        const task = await growTask(admin, lead, rows).catch(() => null)
+        if (task && !sigSettled(rows, "grow", task.sig, task.dry)) out.push(task)
+      }
+      continue
+    }
     // A later booking the same day for the same client: the first booking does
     // the text, the portal and the Grow matter (lib/same-day.ts).
     if (rows.some((s) => s.step_key === SAME_DAY && s.state === "done") || sameDayFirst(lead, leads, textSent)) continue
@@ -417,13 +434,14 @@ async function growTask(admin: Admin, lead: IntakeLead, rows: Steps): Promise<Ex
   // made): that matter is the client's Grow matter too, so never make another
   // (Khalaj, 23 Nov 2026: one made per booking).
   if (!matterId && lead.clio_matter_id) return null
+  const mediation = isMediationLead(lead)
   const createWait = matterId ? null : waitUntil(new Date(lead.created_at).getTime() + CREATE_AFTER)
   if (createWait === undefined) return null
 
   // A returning client (lib/returning-client.ts): while staff decide whether
   // this is the same case as an open matter, or once they say it is, the bot
   // neither creates nor converts a Grow matter. A Clio error holds off too.
-  if (!lead.clio_matter_id) {
+  if (!lead.clio_matter_id && !mediation) {
     const returning = await checkReturningClient(admin, lead, rows).catch(() => "error" as const)
     if (returning === "error" || !growMayProceed(returning)) return null
   }
@@ -446,20 +464,29 @@ async function growTask(admin: Admin, lead: IntakeLead, rows: Steps): Promise<Ex
     // (lib/grow-sync.ts) and work that one. A Grow error holds off too.
     const made = rows.some((s) => s.step_key === DONE_KEY.grow && /create the Grow matter/.test(String((s.detail as { note?: string } | null)?.note ?? "")))
     if (made) return null
-    const since = await growMattersSinceBooking(lead as unknown as GrowLead).catch(() => null)
+    // A mediation consult's matter is ML Mediation's, so the booker's own
+    // matters say nothing: the bot reports the one it makes (made_matter_id,
+    // even when the run then fails), and from then on the lead has it noted.
+    const since = mediation ? [] : await growMattersSinceBooking(lead as unknown as GrowLead).catch(() => null)
     if (since === null || since.length) return null
     // A new matter needs someone assigned: Acuity's advocate, else whoever is free.
     const assignee = advocate ?? (await pickAdvocate(admin).then((p) => (p.advocate ? ADVOCATE_CLIO_NAMES[p.advocate] : null)).catch(() => null))
     if (!assignee) return null
     names.push(assignee)
-    create = {
-      first_name: lead.client_first ?? "",
-      last_name: lead.client_last ?? "",
-      email: lead.email,
-      phone: lead.phone,
-      contact_id: await growContactId(lead as unknown as GrowLead).catch(() => null),
-      assigned_user_ids: [],
-    }
+    if (mediation) {
+      // Always under the ML Mediation contact: never a new contact for either person.
+      const contact = await mediationGrowContactId().catch(() => null)
+      if (!contact) return null
+      create = { first_name: "ML", last_name: "Mediation", email: null, phone: null, contact_id: contact, assigned_user_ids: [] }
+    } else
+      create = {
+        first_name: lead.client_first ?? "",
+        last_name: lead.client_last ?? "",
+        email: lead.email,
+        phone: lead.phone,
+        contact_id: await growContactId(lead as unknown as GrowLead).catch(() => null),
+        assigned_user_ids: [],
+      }
   }
   const ids = await growUserIds(names)
   if (!ids[BILLING]) return null
@@ -489,21 +516,23 @@ async function growTask(admin: Admin, lead: IntakeLead, rows: Steps): Promise<Ex
   if (lead.county) fields["County (ALL CAPS)"] = lead.county.toUpperCase()
   if (lead.self_scheduled != null) fields["Self Scheduled?"] = lead.self_scheduled
   const op = lead.opposing_party_name?.trim() ?? ""
-  const opPerson = Boolean(op) && onePerson(op)
+  const opPerson = !mediation && Boolean(op) && onePerson(op)
   if (opPerson) fields["Opposing Party Name"] = op
+  // Both people, the way the ADR matters name them ("Mia Damon, Harsha Kosuru").
+  if (mediation) fields["Opposing Party Name"] = mediationParties(lead).map((p) => p.name).join(", ")
 
   const ask = {
     matter_id: matterId,
     create,
     ensure_user_ids: [ids[BILLING]],
     ensure_user_names: [BILLING],
-    matter_type: practiceAreaName(lead.matter_type) ?? lead.matter_type?.trim() ?? null,
+    matter_type: mediation ? MEDIATION_PRACTICE_AREA : practiceAreaName(lead.matter_type) ?? lead.matter_type?.trim() ?? null,
     status: GROW_STATUS,
     status_from: GROW_EARLY_STATUSES,
     fields,
     referral_source: growSource(lead.referral_source),
     opposing_party: opPerson ? splitName(op) : null,
-    description: matterDescription(lead),
+    description: mediation ? mediationDescription(lead.consulting_attorney) : matterDescription(lead),
     checklist_template_id: GROW_CHECKLIST.id,
     checklist_title: GROW_CHECKLIST.title,
     checklist_titles: GROW_CHECKLIST_TITLES,
@@ -514,7 +543,7 @@ async function growTask(admin: Admin, lead: IntakeLead, rows: Steps): Promise<Ex
   return {
     kind: "grow",
     lead_id: lead.id,
-    client: fullName(lead),
+    client: mediation ? mediationNames(mediationParties(lead)) : fullName(lead),
     ...ask,
     sig: signature(ask),
     dry: botModeFor("grow") === "dry",
@@ -588,7 +617,7 @@ export type BotOutcome = "paused" | "none" | "sent" | "done" | "dry" | "needs_st
  * step (and may complete the intake); a test run is noted on the lead; what
  * needs staff or failed goes to Intake Recovery.
  */
-export async function recordBotResult(r: { lead_id: string; kind: BotKind; outcome: BotOutcome; note?: string | null; sig?: string | null }) {
+export async function recordBotResult(r: { lead_id: string; kind: BotKind; outcome: BotOutcome; note?: string | null; sig?: string | null; made_matter_id?: string | null }) {
   const admin = createAdminClient()
   if (!admin) throw new Error("SUPABASE_SERVICE_ROLE_KEY missing")
   const note = r.note?.slice(0, 500) ?? null
@@ -639,9 +668,11 @@ export async function recordBotResult(r: { lead_id: string; kind: BotKind; outco
 /** The grow and portal jobs' results (see the note at the top). */
 async function recordJobResult(
   admin: Admin,
-  r: { lead_id: string; kind: "grow" | "portal"; outcome: BotOutcome; note: string | null; sig?: string | null }
+  r: { lead_id: string; kind: "grow" | "portal"; outcome: BotOutcome; note: string | null; sig?: string | null; made_matter_id?: string | null }
 ) {
   const botKey = `bot_${r.kind}`
+  // The Grow matter the bot made for a mediation consult, even on a run that then failed.
+  if (r.kind === "grow" && r.made_matter_id && r.outcome !== "dry") await noteMadeMatter(r.lead_id, r.made_matter_id).catch(() => false)
   const sig = r.sig ?? null
   if (r.outcome === "dry") {
     await logStep(admin, { lead_id: r.lead_id, step_key: `${botKey}_dry`, state: "done", detail: { by: BOT_BY, note: r.note, sig } })

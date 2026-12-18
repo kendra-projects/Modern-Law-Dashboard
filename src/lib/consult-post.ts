@@ -1,6 +1,7 @@
 import type { IntakeLead } from "@/types/database"
 import { ADVOCATE_CLIO_NAMES } from "@/lib/intake"
 import type { ConsultMethod } from "@/lib/client-messages"
+import { isMediationLead, mediationNames, mediationParties } from "@/lib/mediation"
 
 // The #initialconsultations post (checklist step 10), in the format the team
 // uses there (Zapier drafts it in #intake-testing and staff copy it over):
@@ -32,6 +33,7 @@ type Lead = Pick<
   | "opposing_party_name"
   | "conflict_status"
   | "qualified"
+  | "raw_payload"
 >
 
 /** The @names in the post and who they stand for (advocates go by first name). */
@@ -81,8 +83,11 @@ export function consultPost(x: {
   // Acuity leaves the location blank for its default, Zoom; Zapier's draft
   // says ZOOM for those too.
   const how = x.method === "phone" ? "PHONE" : x.method === "in_person" ? `IN PERSON${lead.office ? ` @ ${lead.office}` : ""}` : "ZOOM"
-  const kind = lead.consult_type === "LSS" ? "Limited Scope Strategy Session" : "Initial Consultation"
-  const name = [lead.client_first, lead.client_last].filter(Boolean).join(" ")
+  // A mediation consult (lib/mediation.ts): both people, each with their own
+  // phone and email, and no opposing party (they're both the mediator's).
+  const parties = isMediationLead(lead) ? mediationParties(lead) : null
+  const kind = parties ? "Mediation Initial Consultation" : lead.consult_type === "LSS" ? "Limited Scope Strategy Session" : "Initial Consultation"
+  const name = parties ? mediationNames(parties) : [lead.client_first, lead.client_last].filter(Boolean).join(" ")
   const start = new Date(x.start!)
   const date = new Intl.DateTimeFormat("en-US", { timeZone: TZ, month: "long", day: "numeric", year: "numeric" }).format(start)
   const time = x.end ? `${clock(start)} to ${clock(new Date(x.end))}` : clock(start)
@@ -92,14 +97,15 @@ export function consultPost(x: {
     `@${lead.consulting_attorney} ${how} ${kind} ${lead.self_scheduled ? "Self Scheduled" : "Scheduled"} for ${name}`,
     date,
     time,
-    lead.phone ?? "",
-    lead.email ?? "",
+    ...(parties
+      ? parties.map((p) => [p.name, p.phone, p.email].filter(Boolean).join(" / "))
+      : [lead.phone ?? "", lead.email ?? ""]),
     `Fee Paid? ${x.feePaid ?? ""}`,
     "Description:",
     x.description ? plain(x.description) : "",
-    `Matter Type: ${lead.matter_type ?? ""}`,
+    `Matter Type: ${lead.matter_type ?? (parties ? "Mediation" : "")}`,
     `Source: ${lead.referral_source ?? ""}`,
-    `OP: ${lead.opposing_party_name || "N/A"}`,
+    ...(parties ? [] : [`OP: ${lead.opposing_party_name || "N/A"}`]),
     `Conflict Check: ${lead.conflict_status === "clear" ? "yes" : lead.conflict_status === "conflict" ? "no" : ""}`,
     ...(lead.qualified == null ? [] : [`Qualified Lead: ${yes(lead.qualified)}`]),
     `Assigned Advocate: ${lead.assigned_advocate ? `@${lead.assigned_advocate}` : ""}`,

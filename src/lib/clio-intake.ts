@@ -2,6 +2,7 @@ import "server-only"
 
 import { clioFetch, clioStatus } from "@/lib/clio"
 import { nameDiffers } from "@/lib/grow-note"
+import { isMediationLead, mediationParties, MEDIATION_PARTY_ROLES, MEDIATION_PRACTICE_AREA, type MediationParty } from "@/lib/mediation"
 import type { IntakeLead } from "@/types/database"
 
 // Read-only Clio lookups for one intake lead, plus a dry-run preview of what the
@@ -190,6 +191,8 @@ export async function lookupLeadInClio(lead: IntakeLead): Promise<ClioLookup> {
   try {
     // The contact already linked to the lead (by the sync or Wrong client?) stays; else search by email and phone.
     const saved = lead.clio_client_contact_id ? await clioContact(lead.clio_client_contact_id).catch(() => null) : null
+    // A mediation consult is linked only through its ML Mediation matter from Grow: no search by either person.
+    if (!saved && isMediationLead(lead)) return { state: "ok", contact: null, matchedBy: null, matters: [], recentMatter: null }
     const { contact, matchedBy } = saved ? { contact: saved, matchedBy: "staff" as const } : await findClioContact(lead)
     const matters = contact ? await contactMatters(contact.id) : []
     const since = Date.now() - 21 * 24 * 60 * 60 * 1000
@@ -283,6 +286,38 @@ async function opposingPartyContact(name: string): Promise<number> {
   const made = await clioFetch<{ data: { id: number } }>("/api/v4/contacts?fields=id", {
     method: "POST",
     body: JSON.stringify({ data: { type: "Person", ...splitName(name) } }),
+  })
+  return made.data.id
+}
+
+/**
+ * One person on a mediation consult: their Clio contact (same email, else
+ * exactly this name with no other email), or a new one with their email and
+ * phone. An existing contact is never changed.
+ */
+async function partyContact(p: MediationParty): Promise<number> {
+  type Found = { id: number; name: string; primary_email_address?: string | null }
+  const look = (q: string) =>
+    clioFetch<{ data: Found[] }>(`/api/v4/contacts?query=${encodeURIComponent(q)}&type=Person&fields=id,name,primary_email_address&limit=10`).then((r) => r.data)
+  const email = p.email?.trim().toLowerCase() || null
+  if (email) {
+    const byEmail = (await look(email)).find((c) => c.primary_email_address?.trim().toLowerCase() === email)
+    if (byEmail) return byEmail.id
+  }
+  const sameName = (await look(p.name)).filter((c) => c.name.trim().toLowerCase() === p.name.toLowerCase())
+  const fits = sameName.filter((c) => !email || !c.primary_email_address)
+  if (fits.length === 1) return fits[0].id
+  const made = await clioFetch<{ data: { id: number } }>("/api/v4/contacts?fields=id", {
+    method: "POST",
+    body: JSON.stringify({
+      data: {
+        type: "Person",
+        first_name: p.first,
+        last_name: p.last,
+        ...(p.email ? { email_addresses: [{ name: "Home", address: p.email, default_email: true }] } : {}),
+        ...(p.phone ? { phone_numbers: [{ name: "Mobile", number: p.phone, default_number: true }] } : {}),
+      },
+    }),
   })
   return made.data.id
 }
@@ -616,7 +651,11 @@ export async function fillConvertedMatter(
   const changed: string[] = []
   const notes: string[] = []
   const patch: Record<string, unknown> = {}
-  const op = lead.opposing_party_name?.trim() || ""
+  // A mediation consult (lib/mediation.ts): both people go on as related
+  // contacts and in Opposing Party Name; no one is the opposing party.
+  const mediation = isMediationLead(lead)
+  const parties = mediation ? mediationParties(lead) : []
+  const op = mediation ? parties.map((p) => p.name).join(", ") : lead.opposing_party_name?.trim() || ""
 
   const opField = await matterCustomField("Opposing Party Name")
   if (!opField) notes.push('Clio custom field "Opposing Party Name" not found')
@@ -630,7 +669,7 @@ export async function fillConvertedMatter(
   }
 
   if (!m.practice_area) {
-    const areaName = practiceAreaName(lead.matter_type) ?? lead.matter_type?.trim()
+    const areaName = mediation ? MEDIATION_PRACTICE_AREA : practiceAreaName(lead.matter_type) ?? lead.matter_type?.trim()
     if (areaName) {
       const areas = await clioFetch<{ data: { id: number; name: string }[] }>("/api/v4/practice_areas?fields=id,name&limit=200")
       const area = areas.data.find((a) => a.name.trim().toLowerCase() === areaName.toLowerCase())
@@ -658,6 +697,28 @@ export async function fillConvertedMatter(
 
   if (Object.keys(patch).length) {
     await clioFetch(`/api/v4/matters/${matterId}?fields=id`, { method: "PATCH", body: JSON.stringify({ data: patch }) })
+  }
+
+  if (mediation) {
+    for (const [i, p] of parties.slice(0, 2).entries()) {
+      const role = MEDIATION_PARTY_ROLES[i]
+      if ((m.relationships ?? []).some((r) => (r.description ?? "").trim().toLowerCase() === role.toLowerCase())) continue
+      if (!p.last) {
+        notes.push(`"${p.name}" isn't a full name, not added as ${role}`)
+        continue
+      }
+      const contactId = await partyContact(p)
+      const unlabeled = (m.relationships ?? []).find((r) => String(r.contact?.id ?? "") === String(contactId))
+      if (unlabeled)
+        await clioFetch(`/api/v4/relationships/${unlabeled.id}?fields=id`, { method: "PATCH", body: JSON.stringify({ data: { description: role } }) })
+      else
+        await clioFetch("/api/v4/relationships?fields=id", {
+          method: "POST",
+          body: JSON.stringify({ data: { description: role, matter: { id: Number(matterId) }, contact: { id: contactId } } }),
+        })
+      changed.push(`${p.name} as ${role}`)
+    }
+    return { changed, notes, opContactId: null }
   }
 
   // The opposing party as a related contact, unless the matter already has one.

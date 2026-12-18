@@ -23,12 +23,14 @@ function lastError(steps: CheckStep[], keys: string[]): string | null {
 /**
  * Each missing step, with why when the dashboard knows. `calendar` says whether
  * calendar invites are on for this booking; `nameIssue` is the lead page's
- * "Name differs in Grow" warning; `advocateReady` is an advocate from Grow or staff.
+ * "Name differs in Grow" warning; `advocateReady` is an advocate from Grow or staff;
+ * `mediation` is a mediation consult, which never gets a portal invite, a text
+ * or a calendar invite.
  */
 export function missingSteps(
   lead: CheckLead,
   steps: CheckStep[],
-  o: { calendar: boolean; nameIssue: string | null; advocateReady: boolean }
+  o: { calendar: boolean; nameIssue: string | null; advocateReady: boolean; mediation?: boolean }
 ): string[] {
   const done = (...keys: string[]) => steps.some((s) => keys.includes(s.step_key) && s.state === "done")
   const why = (text: string, keys: string[]) => {
@@ -39,10 +41,10 @@ export function missingSteps(
   if (lead.conflict_status !== "clear") out.push("Conflict check not cleared")
   if (!lead.assigned_advocate || !o.advocateReady) out.push("No advocate on the Grow matter")
   if (!lead.clio_matter_id) out.push(o.nameIssue ? `No Clio matter linked (${o.nameIssue})` : "No Clio matter linked")
-  if (!(lead.clio_portal_id || done("clio_portal_sent", "clio_client_portal"))) out.push(why("Portal invite not sent", ["clio_portal", "bot_portal"]))
-  if (!done("clio_text_sent")) out.push(why("Confirmation text not sent", ["bot_text"]))
+  if (!o.mediation && !(lead.clio_portal_id || done("clio_portal_sent", "clio_client_portal"))) out.push(why("Portal invite not sent", ["clio_portal", "bot_portal"]))
+  if (!o.mediation && !done("clio_text_sent")) out.push(why("Confirmation text not sent", ["bot_text"]))
   if (!done("slack_posted")) out.push(why("Not posted in Slack", ["slack_post"]))
-  if (o.calendar && lead.email && !done("calendar_guest")) out.push(why("Not on the calendar invite", ["calendar_guest_failed"]))
+  if (o.calendar && !o.mediation && lead.email && !done("calendar_guest")) out.push(why("Not on the calendar invite", ["calendar_guest_failed"]))
   if (!done("lexi_followups")) out.push(why("Lexi follow-ups not paused", ["bot_lexi"]))
   // Only worth saying when nothing above explains it.
   if (!out.length && lead.status !== "done") out.push("Every step is done but the intake isn't signed off")
