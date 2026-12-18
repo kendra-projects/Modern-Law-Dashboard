@@ -700,7 +700,8 @@ export async function fillConvertedMatter(
   }
 
   if (mediation) {
-    for (const [i, p] of parties.slice(0, 2).entries()) {
+    for (let i = 0; i < Math.min(parties.length, MEDIATION_PARTY_ROLES.length); i++) {
+      const p = parties[i]
       const role = MEDIATION_PARTY_ROLES[i]
       if ((m.relationships ?? []).some((r) => (r.description ?? "").trim().toLowerCase() === role.toLowerCase())) continue
       if (!p.last) {
